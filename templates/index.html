@@ -1,0 +1,804 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Google Drive Organizer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #ffffff;
+      --surface: #ffffff;
+      --surface-subtle: #f8f9fa;
+      --border: #e5e7eb;
+      --border-strong: #dadce0;
+      --text-primary: #202124;
+      --text-secondary: #5f6368;
+      --blue: #1a73e8;
+      --blue-hover: #1557b0;
+      --green: #137333;
+      --green-bg: #e6f4ea;
+      --amber: #b06000;
+      --amber-bg: #fef7e0;
+      --red: #c5221f;
+      --red-bg: #fce8e6;
+      --radius: 12px;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 48px 24px 64px;
+      background-color: var(--bg);
+      color: var(--text-primary);
+      font-family: "Google Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+      line-height: 1.5;
+    }
+
+    .container {
+      max-width: 920px;
+      margin: 0 auto;
+    }
+
+    /* Header */
+    .header {
+      text-align: center;
+      margin-bottom: 36px;
+    }
+
+    .drive-logo {
+      width: 52px;
+      height: 52px;
+      display: inline-block;
+      margin-bottom: 14px;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 28px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+    }
+
+    .subtitle {
+      margin: 8px 0 0;
+      font-size: 14px;
+      color: var(--text-secondary);
+    }
+
+    /* Status Readiness Bar */
+    .status-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      margin-bottom: 28px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-primary);
+    }
+
+    .badge.ready {
+      background: var(--green-bg);
+      border-color: #ceead6;
+      color: var(--green);
+    }
+
+    .badge.warn {
+      background: var(--amber-bg);
+      border-color: #fde293;
+      color: var(--amber);
+    }
+
+    .badge.error {
+      background: var(--red-bg);
+      border-color: #fad2cf;
+      color: var(--red);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+      flex-shrink: 0;
+    }
+
+    .refresh-link {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 13px;
+      cursor: pointer;
+      padding: 6px 10px;
+      border-radius: 8px;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .refresh-link:hover {
+      background: var(--surface-subtle);
+      color: var(--text-primary);
+    }
+
+    /* Actions */
+    .actions {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 36px;
+    }
+
+    .btn {
+      appearance: none;
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 500;
+      padding: 11px 22px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--blue);
+      color: #ffffff;
+      border: 1px solid var(--blue);
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--blue-hover);
+      border-color: var(--blue-hover);
+      box-shadow: 0 1px 3px rgba(26, 115, 232, 0.25);
+    }
+
+    .btn-secondary {
+      background: #ffffff;
+      color: var(--text-primary);
+      border: 1px solid var(--border-strong);
+    }
+
+    .btn-secondary:hover:not(:disabled) {
+      background: var(--surface-subtle);
+      border-color: #bdc1c6;
+    }
+
+    .btn-danger {
+      background: var(--red);
+      color: #ffffff;
+      border: 1px solid var(--red);
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      background: #a50e0e;
+      border-color: #a50e0e;
+    }
+
+    /* Card Sections */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px 24px;
+      margin-bottom: 24px;
+    }
+
+    .progress-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    .phase-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .phase-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--surface-subtle);
+      color: var(--text-secondary);
+      border: 1px solid var(--border);
+    }
+
+    .phase-pill.active {
+      background: #e8f0fe;
+      border-color: #d2e3fc;
+      color: var(--blue);
+    }
+
+    .phase-pill.done {
+      background: var(--green-bg);
+      border-color: #ceead6;
+      color: var(--green);
+    }
+
+    .phase-pill.error {
+      background: var(--red-bg);
+      border-color: #fad2cf;
+      color: var(--red);
+    }
+
+    .progress-message {
+      font-size: 14px;
+      color: var(--text-primary);
+    }
+
+    .progress-pct {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 6px;
+      background: #f1f3f4;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 14px;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--blue);
+      border-radius: 999px;
+      transition: width 0.25s ease;
+    }
+
+    .progress-fill.done {
+      background: var(--green);
+    }
+
+    .progress-fill.error {
+      background: var(--red);
+    }
+
+    .log-feed {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      max-height: 148px;
+      overflow-y: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .log-line {
+      padding: 2px 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .log-line.error {
+      color: var(--red);
+    }
+
+    .log-time {
+      color: #80868b;
+      margin-right: 8px;
+    }
+
+    /* Plan Table Section */
+    .table-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    .table-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .table-title {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+    }
+
+    .count-text {
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .search-input {
+      width: 300px;
+      max-width: 100%;
+      padding: 9px 14px;
+      border: 1px solid var(--border-strong);
+      border-radius: 999px;
+      font-family: inherit;
+      font-size: 13px;
+      color: var(--text-primary);
+      background: #ffffff;
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .search-input:focus {
+      border-color: var(--blue);
+      box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.12);
+    }
+
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+      font-size: 13.5px;
+    }
+
+    th {
+      padding: 10px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-secondary);
+      border-bottom: 1px solid var(--border);
+    }
+
+    td {
+      padding: 12px;
+      border-bottom: 1px solid #f1f3f4;
+      vertical-align: top;
+      word-break: break-word;
+    }
+
+    tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    tbody tr:hover {
+      background: #fafbfc;
+    }
+
+    .file-sub {
+      display: block;
+      margin-top: 2px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .renamed-tag {
+      display: inline-block;
+      margin-left: 6px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 500;
+      background: #e8f0fe;
+      color: var(--blue);
+      vertical-align: middle;
+    }
+
+    .folder-pill {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 500;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      color: var(--text-primary);
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 36px 16px;
+      font-size: 14px;
+      color: var(--text-secondary);
+    }
+
+    /* Confirmation Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(32, 33, 36, 0.42);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 100;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal {
+      width: 100%;
+      max-width: 440px;
+      background: #ffffff;
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      padding: 24px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12);
+    }
+
+    .modal h2 {
+      margin: 0 0 10px;
+      font-size: 18px;
+      font-weight: 600;
+    }
+
+    .modal p {
+      margin: 0 0 20px;
+      font-size: 14px;
+      color: var(--text-secondary);
+    }
+
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <header class="header">
+      <svg class="drive-logo" viewBox="0 0 87.3 78" xmlns="http://www.w3.org/2000/svg" aria-label="Google Drive logo">
+        <path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/>
+        <path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z" fill="#00ac47"/>
+        <path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#ea4335"/>
+        <path d="m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z" fill="#00832d"/>
+        <path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc"/>
+        <path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00"/>
+      </svg>
+      <h1>Google Drive Organizer</h1>
+      <p class="subtitle">Flatten, analyze with your local or cloud LLM, and sort into clean Title Case folders.</p>
+    </header>
+
+    <section class="status-bar" aria-label="Setup status">
+      <span id="credBadge" class="badge">
+        <span class="dot"></span>
+        <span>Checking credentials.json...</span>
+      </span>
+      <span id="llmBadge" class="badge">
+        <span class="dot"></span>
+        <span>Checking LLM...</span>
+      </span>
+      <button id="refreshStatusBtn" class="refresh-link" type="button">Refresh status</button>
+    </section>
+
+    <section class="actions">
+      <button id="dryRunBtn" class="btn btn-primary" type="button">Run Dry Run</button>
+      <button id="liveRunBtn" class="btn btn-secondary" type="button">Apply Live Changes</button>
+    </section>
+
+    <section class="card" aria-label="Run progress">
+      <div class="progress-header">
+        <div class="phase-group">
+          <span id="phasePill" class="phase-pill">Idle</span>
+          <span id="progressMessage" class="progress-message">Ready to run.</span>
+        </div>
+        <span id="progressPct" class="progress-pct">0%</span>
+      </div>
+      <div class="progress-track">
+        <div id="progressFill" class="progress-fill"></div>
+      </div>
+      <div id="logFeed" class="log-feed">
+        <div class="log-line">Waiting to start. Run a Dry Run first to preview changes safely.</div>
+      </div>
+    </section>
+
+    <section class="card" aria-label="Organization plan preview">
+      <div class="table-toolbar">
+        <div class="table-title-wrap">
+          <h2 class="table-title">File Plan Preview</h2>
+          <span id="planMeta" class="count-text">No plan loaded</span>
+        </div>
+        <input
+          id="searchInput"
+          class="search-input"
+          type="search"
+          placeholder="Search original name, new name, or folder..."
+          aria-label="Search file plan"
+        >
+      </div>
+      <div id="tableContainer" class="table-wrap">
+        <div class="empty-state">
+          No <code>drive_cleanup_plan.csv</code> found yet. Click <strong>Run Dry Run</strong> to generate a preview.
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="confirmModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+    <div class="modal">
+      <h2 id="confirmTitle">Apply Live Changes to Google Drive?</h2>
+      <p>
+        This will flatten nested folders to root, move empty old folders to Trash, and move or
+        rename files into your clean Title Case folders. Make sure you have reviewed the Dry Run
+        preview first.
+      </p>
+      <div class="modal-actions">
+        <button id="cancelLiveBtn" class="btn btn-secondary" type="button">Cancel</button>
+        <button id="confirmLiveBtn" class="btn btn-danger" type="button">Confirm &amp; Apply</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const credBadge = document.getElementById("credBadge");
+    const llmBadge = document.getElementById("llmBadge");
+    const refreshStatusBtn = document.getElementById("refreshStatusBtn");
+    const dryRunBtn = document.getElementById("dryRunBtn");
+    const liveRunBtn = document.getElementById("liveRunBtn");
+    const phasePill = document.getElementById("phasePill");
+    const progressMessage = document.getElementById("progressMessage");
+    const progressPct = document.getElementById("progressPct");
+    const progressFill = document.getElementById("progressFill");
+    const logFeed = document.getElementById("logFeed");
+    const planMeta = document.getElementById("planMeta");
+    const searchInput = document.getElementById("searchInput");
+    const tableContainer = document.getElementById("tableContainer");
+    const confirmModal = document.getElementById("confirmModal");
+    const cancelLiveBtn = document.getElementById("cancelLiveBtn");
+    const confirmLiveBtn = document.getElementById("confirmLiveBtn");
+
+    let allPlanItems = [];
+    let planModeStatus = "";
+    let wasRunning = false;
+    let pollTimer = null;
+
+    function escapeHtml(value) {
+      return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function setBadge(el, stateClass, text) {
+      el.className = "badge " + stateClass;
+      el.innerHTML = `<span class="dot"></span><span>${escapeHtml(text)}</span>`;
+    }
+
+    async function fetchSetupStatus() {
+      try {
+        const res = await fetch("/api/setup-status");
+        const data = await res.json();
+        setBadge(
+          credBadge,
+          data.credentials_ready ? "ready" : "error",
+          data.credentials_label
+        );
+        setBadge(
+          llmBadge,
+          data.llm_ready ? "ready" : "warn",
+          data.llm_label
+        );
+      } catch (err) {
+        setBadge(credBadge, "error", "Status check failed");
+        setBadge(llmBadge, "error", "Cannot reach local server");
+      }
+    }
+
+    function renderPlanTable() {
+      const query = searchInput.value.trim().toLowerCase();
+      const filtered = query
+        ? allPlanItems.filter((item) =>
+            item.original_filename.toLowerCase().includes(query) ||
+            item.proposed_filename.toLowerCase().includes(query) ||
+            item.proposed_full_folder_path.toLowerCase().includes(query) ||
+            item.original_folder_path.toLowerCase().includes(query)
+          )
+        : allPlanItems;
+
+      if (!allPlanItems.length) {
+        planMeta.textContent = "No plan loaded";
+        tableContainer.innerHTML =
+          '<div class="empty-state">No <code>drive_cleanup_plan.csv</code> found yet. Click <strong>Run Dry Run</strong> to generate a preview.</div>';
+        return;
+      }
+
+      const modeTag = planModeStatus === "MOVED" ? "Applied" : "Dry Run Preview";
+      planMeta.textContent = `${filtered.length} of ${allPlanItems.length} files · ${modeTag}`;
+
+      if (!filtered.length) {
+        tableContainer.innerHTML =
+          '<div class="empty-state">No files match your search filter.</div>';
+        return;
+      }
+
+      const rowsHtml = filtered
+        .map((item) => {
+          const origHint =
+            item.original_folder_path && item.original_folder_path !== "(Root)"
+              ? `<span class="file-sub">From: ${escapeHtml(item.original_folder_path)}</span>`
+              : "";
+          const renamedTag = item.renamed
+            ? '<span class="renamed-tag">Renamed</span>'
+            : "";
+          return `
+            <tr>
+              <td>${escapeHtml(item.original_filename)}${origHint}</td>
+              <td>${escapeHtml(item.proposed_filename)}${renamedTag}</td>
+              <td><span class="folder-pill">${escapeHtml(item.proposed_full_folder_path)}</span></td>
+            </tr>
+          `;
+        })
+        .join("");
+
+      tableContainer.innerHTML = `
+        <table>
+          <thead>
+            <tr>
+              <th>Original Name</th>
+              <th>New Name</th>
+              <th>Destination Folder</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      `;
+    }
+
+    async function fetchPlan() {
+      try {
+        const res = await fetch("/api/plan");
+        const data = await res.json();
+        allPlanItems = data.exists ? data.items : [];
+        planModeStatus = data.mode_status || "";
+        renderPlanTable();
+      } catch (err) {
+        planMeta.textContent = "Failed to load plan";
+      }
+    }
+
+    function renderProgress(data) {
+      const isRunning = Boolean(data.running);
+      dryRunBtn.disabled = isRunning;
+      liveRunBtn.disabled = isRunning;
+
+      phasePill.textContent = data.phase || "Idle";
+      phasePill.className = "phase-pill";
+      progressFill.className = "progress-fill";
+
+      if (data.phase === "Completed") {
+        phasePill.classList.add("done");
+        progressFill.classList.add("done");
+      } else if (data.phase === "Error") {
+        phasePill.classList.add("error");
+        progressFill.classList.add("error");
+      } else if (isRunning) {
+        phasePill.classList.add("active");
+      }
+
+      progressMessage.textContent = data.message || "";
+      const pct = Number(data.percent || 0);
+      progressPct.textContent = `${pct}%`;
+      progressFill.style.width = `${pct}%`;
+
+      if (Array.isArray(data.logs) && data.logs.length > 0) {
+        logFeed.innerHTML = data.logs
+          .map((entry) => {
+            const cls = entry.level === "ERROR" ? "log-line error" : "log-line";
+            return `<div class="${cls}"><span class="log-time">${escapeHtml(entry.time)}</span>${escapeHtml(entry.message)}</div>`;
+          })
+          .join("");
+        logFeed.scrollTop = logFeed.scrollHeight;
+      }
+
+      if (wasRunning && !isRunning) {
+        fetchPlan();
+        fetchSetupStatus();
+      }
+      wasRunning = isRunning;
+
+      if (isRunning && !pollTimer) {
+        pollTimer = setInterval(fetchProgress, 800);
+      } else if (!isRunning && pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    async function fetchProgress() {
+      try {
+        const res = await fetch("/api/progress");
+        const data = await res.json();
+        renderProgress(data);
+      } catch (err) {
+        // Keep UI resilient on transient poll failures
+      }
+    }
+
+    async function startRun(mode, confirmed = false) {
+      try {
+        const res = await fetch("/api/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode, confirmed }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          alert(data.error || "Failed to start organizer.");
+          return;
+        }
+        wasRunning = true;
+        await fetchProgress();
+      } catch (err) {
+        alert("Unable to contact the local server.");
+      }
+    }
+
+    dryRunBtn.addEventListener("click", () => startRun("dry_run", false));
+
+    liveRunBtn.addEventListener("click", () => {
+      confirmModal.classList.add("open");
+    });
+
+    cancelLiveBtn.addEventListener("click", () => {
+      confirmModal.classList.remove("open");
+    });
+
+    confirmLiveBtn.addEventListener("click", () => {
+      confirmModal.classList.remove("open");
+      startRun("live", true);
+    });
+
+    confirmModal.addEventListener("click", (event) => {
+      if (event.target === confirmModal) {
+        confirmModal.classList.remove("open");
+      }
+    });
+
+    refreshStatusBtn.addEventListener("click", fetchSetupStatus);
+    searchInput.addEventListener("input", renderPlanTable);
+
+    fetchSetupStatus();
+    fetchProgress();
+    fetchPlan();
+  </script>
+</body>
+</html>

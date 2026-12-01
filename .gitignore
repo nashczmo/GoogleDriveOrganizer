@@ -1,0 +1,25 @@
+# Python & Virtual Environment
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets, OAuth Tokens, and Local Plans
+.env
+.env.*
+!.env.example
+credentials.json
+client_secret*.json
+token.json
+drive_cleanup_plan.csv
+drive_cleanup_executed.csv
+
+# Local Agent & IDE Metadata
+.agent/
+.vscode/
+.idea/
