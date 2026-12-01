@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: google-drive-organizer
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips=*
+    healthCheckPath: /healthz
+    envVars:
+      - key: SCOPE_MODE
+        value: testing
+      - key: SECRET_KEY
+        generateValue: true
+      - key: APP_BASE_URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: REDIRECT_URI
+        sync: false
+      - key: GOOGLE_PICKER_API_KEY
+        sync: false
+      - key: EXCLUDED_FOLDERS
+        value: Colab Notebooks

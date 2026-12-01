@@ -759,6 +759,168 @@ def scan_my_drive(service: Any, excluded_folders: frozenset[str]) -> ScanResult:
     return scan
 
 
+def _build_drive_file_item(
+    raw_file: dict[str, Any],
+    *,
+    is_in_root: bool,
+    original_folder_hint: str,
+) -> DriveFileItem:
+    """Construct a DriveFileItem from a Drive API file metadata dictionary."""
+    size_raw = raw_file.get("size")
+    size_bytes = int(size_raw) if size_raw is not None else 0
+    caps = raw_file.get("capabilities", {})
+    return DriveFileItem(
+        file_id=str(raw_file["id"]),
+        original_name=str(raw_file.get("name", "Untitled")),
+        mime_type=str(raw_file.get("mimeType", "application/octet-stream")),
+        parent_ids=list(raw_file.get("parents") or []),
+        original_folder_hint=original_folder_hint,
+        is_in_root=is_in_root,
+        created_time=str(raw_file.get("createdTime", "")),
+        modified_time=str(raw_file.get("modifiedTime", "")),
+        size_bytes=size_bytes,
+        can_move=bool(caps.get("canMoveItemWithinDrive", True)),
+        can_rename=bool(caps.get("canRename", True)),
+    )
+
+
+def scan_selected_drive_items(
+    service: Any,
+    selected_ids: list[str],
+    excluded_folders: frozenset[str],
+) -> ScanResult:
+    """Scan user-selected files and folder subtrees (used in drive.file Picker mode)."""
+    try:
+        root_meta = execute_with_backoff(service.files().get(fileId="root", fields="id"))
+        root_id = str(root_meta.get("id") or "root")
+    except HttpError:
+        root_id = "root"
+
+    unique_ids: list[str] = []
+    seen_ids: set[str] = set()
+    for raw_id in selected_ids:
+        cleaned = str(raw_id).strip()
+        if cleaned and cleaned not in seen_ids:
+            seen_ids.add(cleaned)
+            unique_ids.append(cleaned)
+
+    item_fields = (
+        "id, name, mimeType, trashed, parents, createdTime, modifiedTime, size, "
+        "capabilities(canTrash, canMoveItemWithinDrive, canRename)"
+    )
+    folder_nodes_by_id: dict[str, DriveFolderNode] = {}
+    queue: deque[tuple[str, str, int]] = deque()
+    direct_files: list[dict[str, Any]] = []
+
+    for item_id in unique_ids:
+        try:
+            meta = execute_with_backoff(
+                service.files().get(fileId=item_id, fields=item_fields)
+            )
+        except HttpError as exc:
+            if getattr(exc.resp, "status", None) in {403, 404}:
+                logger.warning("Skipping inaccessible selected item '%s': %s", item_id, exc)
+                continue
+            raise
+
+        if meta.get("trashed"):
+            continue
+
+        mime_type = str(meta.get("mimeType", ""))
+        name = str(meta.get("name", "Untitled"))
+        if mime_type == FOLDER_MIME_TYPE:
+            if name.strip().casefold() in excluded_folders:
+                logger.info("Skipping excluded selected folder: %s", name)
+                continue
+            if item_id not in folder_nodes_by_id:
+                can_trash = bool(meta.get("capabilities", {}).get("canTrash", True))
+                folder_nodes_by_id[item_id] = DriveFolderNode(
+                    folder_id=item_id,
+                    name=name,
+                    parent_ids=list(meta.get("parents") or []),
+                    folder_path=name,
+                    depth=1,
+                    can_trash=can_trash,
+                )
+                queue.append((item_id, name, 1))
+        else:
+            direct_files.append(meta)
+
+    scan = ScanResult(root_id=root_id)
+    seen_file_ids: set[str] = set()
+    child_fields = (
+        "id, name, mimeType, parents, createdTime, modifiedTime, size, "
+        "capabilities(canTrash, canMoveItemWithinDrive, canRename)"
+    )
+
+    while queue:
+        current_id, current_path, depth = queue.popleft()
+        children = _paginate_drive_query(
+            service,
+            query=f"'{current_id}' in parents and trashed = false",
+            fields=child_fields,
+        )
+        for child in children:
+            child_id = str(child["id"])
+            child_name = str(child.get("name", "Untitled"))
+            child_mime = str(child.get("mimeType", "application/octet-stream"))
+            if child_mime == FOLDER_MIME_TYPE:
+                if child_name.strip().casefold() in excluded_folders:
+                    logger.info("Skipping excluded folder subtree: %s", child_name)
+                    continue
+                if child_id in folder_nodes_by_id:
+                    continue
+                child_path = f"{current_path} / {child_name}"
+                can_trash = bool(child.get("capabilities", {}).get("canTrash", True))
+                folder_nodes_by_id[child_id] = DriveFolderNode(
+                    folder_id=child_id,
+                    name=child_name,
+                    parent_ids=list(child.get("parents") or []),
+                    folder_path=child_path,
+                    depth=depth + 1,
+                    can_trash=can_trash,
+                )
+                queue.append((child_id, child_path, depth + 1))
+            elif child_id not in seen_file_ids:
+                seen_file_ids.add(child_id)
+                parents = list(child.get("parents") or [])
+                is_in_root = root_id in parents
+                if is_in_root:
+                    scan.root_existing_names.add(child_name.casefold())
+                scan.files.append(
+                    _build_drive_file_item(
+                        child,
+                        is_in_root=is_in_root,
+                        original_folder_hint=current_path,
+                    )
+                )
+
+    for raw_file in direct_files:
+        file_id = str(raw_file["id"])
+        if file_id in seen_file_ids:
+            continue
+        seen_file_ids.add(file_id)
+        parents = list(raw_file.get("parents") or [])
+        is_in_root = root_id in parents
+        file_name = str(raw_file.get("name", "Untitled"))
+        if is_in_root:
+            scan.root_existing_names.add(file_name.casefold())
+        matched_paths = [
+            folder_nodes_by_id[p].folder_path for p in parents if p in folder_nodes_by_id
+        ]
+        hint = "" if is_in_root else (matched_paths[0] if matched_paths else "")
+        scan.files.append(
+            _build_drive_file_item(
+                raw_file,
+                is_in_root=is_in_root,
+                original_folder_hint=hint,
+            )
+        )
+
+    scan.folders = list(folder_nodes_by_id.values())
+    return scan
+
+
 def split_name_and_extension(filename: str, mime_type: str = "") -> tuple[str, str]:
     """Split a filename into (stem, extension), preserving compound extensions."""
     if mime_type.startswith("application/vnd.google-apps."):
@@ -795,6 +957,33 @@ def make_unique_filename(
             used_names_lower.add(candidate.casefold())
             return candidate
         counter += 1
+
+
+def _update_file_parents_resilient(
+    service: Any,
+    *,
+    file_id: str,
+    add_parent: str,
+    remove_parents: str,
+    body: dict[str, Any],
+) -> None:
+    """Move/rename a Drive file, retrying without removeParents if drive.file forbids it."""
+    kwargs: dict[str, Any] = {
+        "fileId": file_id,
+        "addParents": add_parent,
+        "body": body,
+        "fields": "id, name, parents",
+    }
+    if remove_parents:
+        kwargs["removeParents"] = remove_parents
+    try:
+        execute_with_backoff(service.files().update(**kwargs))
+    except HttpError as exc:
+        if remove_parents and getattr(exc.resp, "status", None) in {403, 404}:
+            kwargs.pop("removeParents", None)
+            execute_with_backoff(service.files().update(**kwargs))
+        else:
+            raise
 
 
 def flatten_to_root(
@@ -836,14 +1025,13 @@ def flatten_to_root(
                 if target_root_name != item.original_name and item.can_rename
                 else {}
             )
-            req = service.files().update(
-                fileId=item.file_id,
-                addParents=scan.root_id,
-                removeParents=old_parents,
+            _update_file_parents_resilient(
+                service,
+                file_id=item.file_id,
+                add_parent=scan.root_id,
+                remove_parents=old_parents,
                 body=body,
-                fields="id, name, parents",
             )
-            execute_with_backoff(req)
             item.parent_ids = [scan.root_id]
             item.is_in_root = True
 
@@ -1619,14 +1807,13 @@ def apply_phase2_organization(
             if plan.proposed_filename != plan.flattened_root_filename and plan.can_rename
             else {}
         )
-        req = service.files().update(
-            fileId=plan.file_id,
-            addParents=target_parent_id,
-            removeParents=root_id,
+        _update_file_parents_resilient(
+            service,
+            file_id=plan.file_id,
+            add_parent=target_parent_id,
+            remove_parents=root_id,
             body=body,
-            fields="id, name, parents",
         )
-        execute_with_backoff(req)
         plan.status = "MOVED"
         applied_count += 1
 

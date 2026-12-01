@@ -1,221 +1,444 @@
-"""Unit tests for the minimalist Flask web UI and Chrome launcher."""
+"""Unit tests for the multi-user FastAPI Google Drive Organizer web app."""
 
 from __future__ import annotations
 
-import csv
-import tempfile
-import threading
+import json
+import os
 import unittest
-import webbrowser
+import xml.etree.ElementTree as ET
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+from fastapi.testclient import TestClient
 
 import app as web_app
 import organize_drive as od
 
 
-class TestWebUI(unittest.TestCase):
-    """Tests for Flask routes, progress tracking, CSV plan preview, and Chrome launch."""
+def _make_config(
+    *,
+    scope_mode: str = "testing",
+    client_id: str = "1234567890-abc.apps.googleusercontent.com",
+    client_secret: str = "super-secret-oauth-client-secret",
+    app_base_url: str = "https://drive-organizer.vercel.app",
+) -> web_app.WebAppConfig:
+    """Create a deterministic WebAppConfig for unit tests."""
+    return web_app.WebAppConfig(
+        google_client_id=client_id,
+        google_client_secret=client_secret,
+        redirect_uri=f"{app_base_url}/auth/callback",
+        app_base_url=app_base_url,
+        secret_key="unit-test-session-secret-key-at-least-32-bytes",
+        scope_mode=scope_mode,
+        google_picker_api_key="test-picker-key" if scope_mode == "public" else "",
+        google_app_id="1234567890",
+        excluded_folders=("Colab Notebooks",),
+    )
 
-    def setUp(self) -> None:
-        web_app.run_state = web_app.RunStateManager()
-        self.client = web_app.app.test_client()
 
-    def test_index_renders_minimalist_ui(self) -> None:
-        resp = self.client.get("/")
-        self.assertEqual(resp.status_code, 200)
-        html = resp.get_data(as_text=True)
-        self.assertIn("Google Drive Organizer", html)
-        self.assertIn("Run Dry Run", html)
-        self.assertIn("Apply Live Changes", html)
-        self.assertIn("<svg", html)
+def _sign_in_test_client(
+    client: TestClient,
+    cfg: web_app.WebAppConfig,
+    *,
+    access_token: str = "raw-google-access-token",
+    refresh_token: str = "raw-google-refresh-token",
+    user_email: str = "user@example.com",
+) -> str:
+    """Populate a valid encrypted HttpOnly gdo_session cookie on the TestClient."""
+    creds = web_app.Credentials(
+        token=access_token,
+        refresh_token=refresh_token,
+        token_uri="https://oauth2.googleapis.com/token",
+        client_id=cfg.google_client_id,
+        client_secret=cfg.google_client_secret,
+        scopes=[cfg.oauth_scope],
+        expiry=(datetime.now(UTC) + timedelta(hours=1)).replace(tzinfo=None),
+    )
+    sealed = web_app._serialize_session_cookie(creds, cfg, user_email)
+    client.cookies.set(web_app.SESSION_COOKIE_NAME, sealed)
+    return sealed
 
-    def test_setup_status_reports_credentials_and_ollama(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp_path = Path(tmpdir)
-            cred_path = tmp_path / "credentials.json"
-            cred_path.write_text("{}", encoding="utf-8")
-            cfg = od.OrganizerConfig(
-                llm_provider="ollama",
-                ollama_model="qwen3:4b",
-                credentials_file=cred_path,
-                token_file=tmp_path / "token.json",
-                plan_csv_file=tmp_path / "drive_cleanup_plan.csv",
-            )
-            mock_resp = MagicMock()
-            mock_resp.json.return_value = {"models": [{"name": "qwen3:4b"}]}
-            mock_resp.raise_for_status.return_value = None
 
-            with (
-                patch.object(web_app, "load_dotenv"),
-                patch.object(od, "load_config", return_value=cfg),
-                patch.object(web_app.requests, "get", return_value=mock_resp),
-            ):
-                resp = self.client.get("/api/setup-status")
+class TestWebPagesAndConfig(unittest.TestCase):
+    """Tests for minimalist UI rendering, SEO, legal pages, health check, and /api/config."""
 
-        self.assertEqual(resp.status_code, 200)
-        data = resp.get_json()
-        self.assertTrue(data["credentials_ready"])
-        self.assertTrue(data["llm_ready"])
-        self.assertIn("qwen3:4b", data["llm_label"])
+    def test_index_and_legal_pages_render_with_seo_tags(self) -> None:
+        cfg = _make_config()
+        with patch.object(web_app, "load_web_config", return_value=cfg):
+            with TestClient(web_app.app) as client:
+                res = client.get("/")
+                self.assertEqual(res.status_code, 200)
+                html = res.text
+                self.assertIn("Google Drive Organizer", html)
+                self.assertIn("<svg", html)
+                self.assertIn('<meta name="description"', html)
+                self.assertIn(
+                    '<link rel="canonical" href="https://drive-organizer.vercel.app/">',
+                    html,
+                )
+                self.assertIn('property="og:title"', html)
+                self.assertIn('property="og:description"', html)
+                self.assertIn('property="og:type" content="website"', html)
+                self.assertIn("gemini-3.5-flash-lite", html)
+                self.assertIn("gemini-3.8-flash", html)
+                self.assertIn("http://localhost:11434", html)
+                self.assertIn("Test Connection", html)
+                self.assertIn("Run Dry Run Preview", html)
+                self.assertIn("Apply Live Changes", html)
+                self.assertIn('href="/privacy"', html)
+                self.assertIn('href="/terms"', html)
 
-    def test_setup_status_reports_gemini_and_groq(self) -> None:
-        gemini_cfg = od.OrganizerConfig(
-            llm_provider="gemini",
-            gemini_api_key="g-key",
-            gemini_model="gemini-3.5-flash-lite",
-        )
-        with (
-            patch.object(web_app, "load_dotenv"),
-            patch.object(od, "load_config", return_value=gemini_cfg),
-        ):
-            g_data = self.client.get("/api/setup-status").get_json()
-        self.assertTrue(g_data["llm_ready"])
-        self.assertEqual(g_data["llm_label"], "Gemini ready · gemini-3.5-flash-lite")
+                privacy = client.get("/privacy")
+                self.assertEqual(privacy.status_code, 200)
+                self.assertIn("transiently", privacy.text)
+                self.assertIn("localStorage", privacy.text)
+                self.assertIn("HttpOnly", privacy.text)
+                self.assertIn(
+                    '<link rel="canonical" href="https://drive-organizer.vercel.app/privacy">',
+                    privacy.text,
+                )
 
-        groq_cfg = od.OrganizerConfig(
-            llm_provider="groq",
-            groq_api_key="your_groq_api_key_here",
-            groq_model="llama-3.3-70b-versatile",
-        )
-        with (
-            patch.object(web_app, "load_dotenv"),
-            patch.object(od, "load_config", return_value=groq_cfg),
-        ):
-            q_data = self.client.get("/api/setup-status").get_json()
-        self.assertFalse(q_data["llm_ready"])
-        self.assertEqual(q_data["llm_label"], "Missing GROQ_API_KEY in .env")
+                terms = client.get("/terms")
+                self.assertEqual(terms.status_code, 200)
+                self.assertIn("transiently", terms.text)
+                self.assertIn(
+                    '<link rel="canonical" href="https://drive-organizer.vercel.app/terms">',
+                    terms.text,
+                )
 
-    def test_plan_endpoint_reads_csv(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            csv_path = Path(tmpdir) / "drive_cleanup_plan.csv"
-            with csv_path.open("w", newline="", encoding="utf-8") as handle:
-                writer = csv.DictWriter(
-                    handle,
-                    fieldnames=[
-                        "file_id",
-                        "original_filename",
-                        "original_folder_path",
-                        "flattened_root_filename",
-                        "proposed_main_folder",
-                        "proposed_subfolder",
-                        "proposed_full_folder_path",
-                        "proposed_filename",
-                        "renamed",
-                        "mime_type",
-                        "created_date",
-                        "size_bytes",
-                        "status",
+                health = client.get("/healthz")
+                self.assertEqual(health.status_code, 200)
+                self.assertEqual(health.json(), {"status": "ok"})
+
+    def test_robots_txt_and_sitemap_xml_use_app_base_url(self) -> None:
+        cfg = _make_config(app_base_url="https://drive-organizer.vercel.app")
+        with patch.object(web_app, "load_web_config", return_value=cfg):
+            with TestClient(web_app.app) as client:
+                robots = client.get("/robots.txt")
+                self.assertEqual(robots.status_code, 200)
+                self.assertIn("text/plain", robots.headers["content-type"])
+                self.assertIn("User-agent: *", robots.text)
+                self.assertIn("Allow: /", robots.text)
+                self.assertIn(
+                    "Sitemap: https://drive-organizer.vercel.app/sitemap.xml",
+                    robots.text,
+                )
+
+                sitemap = client.get("/sitemap.xml")
+                self.assertEqual(sitemap.status_code, 200)
+                self.assertIn("application/xml", sitemap.headers["content-type"])
+                root = ET.fromstring(sitemap.text)
+                ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+                locs = [el.text for el in root.findall("sm:url/sm:loc", ns)]
+                self.assertEqual(
+                    locs,
+                    [
+                        "https://drive-organizer.vercel.app/",
+                        "https://drive-organizer.vercel.app/privacy",
+                        "https://drive-organizer.vercel.app/terms",
                     ],
                 )
-                writer.writeheader()
-                writer.writerow(
-                    {
-                        "file_id": "f1",
-                        "original_filename": "IMG_20260512_143022.jpg",
-                        "original_folder_path": "Old / Grad",
-                        "flattened_root_filename": "IMG_20260512_143022.jpg",
-                        "proposed_main_folder": "Photos and Media",
-                        "proposed_subfolder": "Graduation Photos",
-                        "proposed_full_folder_path": "Photos and Media / Graduation Photos",
-                        "proposed_filename": "2026-05-12 Ceremony Stage.jpg",
-                        "renamed": "True",
-                        "mime_type": "image/jpeg",
-                        "created_date": "2026-05-12",
-                        "size_bytes": "2048",
-                        "status": "DRY_RUN_PROPOSED",
-                    }
+
+    def test_secret_key_env_and_tampered_cookie_rejected(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "SECRET_KEY": "vercel-secret-key-value",
+                "APP_BASE_URL": "https://my-app.vercel.app/",
+            },
+            clear=False,
+        ):
+            cfg = web_app.load_web_config()
+            self.assertEqual(cfg.secret_key, "vercel-secret-key-value")
+            self.assertEqual(cfg.app_base_url, "https://my-app.vercel.app")
+
+        cipher_a = web_app.CookieCipher("secret-a")
+        cipher_b = web_app.CookieCipher("secret-b")
+        token = cipher_a.seal({"t": "abc", "s": "testing"})
+        self.assertEqual(cipher_a.unseal(token, max_age=60), {"t": "abc", "s": "testing"})
+        self.assertIsNone(cipher_b.unseal(token, max_age=60))
+        self.assertIsNone(cipher_a.unseal(token + "tamper", max_age=60))
+
+    def test_vercel_json_routes_to_fastapi_app(self) -> None:
+        vercel_path = Path(__file__).resolve().parent.parent / "vercel.json"
+        data = json.loads(vercel_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["version"], 2)
+        self.assertEqual(data["builds"][0]["src"], "app.py")
+        self.assertEqual(data["builds"][0]["use"], "@vercel/python")
+        self.assertEqual(data["routes"][0]["src"], "/(.*)")
+        self.assertEqual(data["routes"][0]["dest"], "app.py")
+
+    def test_api_config_reports_scope_mode_and_auth_state(self) -> None:
+        cfg_public = _make_config(scope_mode="public")
+        with patch.object(web_app, "load_web_config", return_value=cfg_public):
+            with TestClient(web_app.app) as client:
+                anon = client.get("/api/config").json()
+                self.assertFalse(anon["authenticated"])
+                self.assertTrue(anon["oauth_configured"])
+                self.assertEqual(anon["scope_mode"], "public")
+                self.assertEqual(anon["required_scope"], web_app.PUBLIC_SCOPE)
+                self.assertTrue(anon["picker_enabled"])
+
+                _sign_in_test_client(client, cfg_public)
+                authed = client.get("/api/config").json()
+                self.assertTrue(authed["authenticated"])
+                self.assertEqual(authed["user_email"], "user@example.com")
+
+
+class TestOAuthSessionFlow(unittest.TestCase):
+    """Tests for Google Web Application OAuth 2.0 flow and encrypted HttpOnly cookies."""
+
+    def test_oauth_login_callback_cookie_encryption_and_logout(self) -> None:
+        cfg = _make_config(scope_mode="testing")
+        mock_flow = MagicMock()
+        mock_flow.code_verifier = "pkce-verifier-123"
+        mock_flow.authorization_url.return_value = (
+            "https://accounts.google.com/o/oauth2/auth?state=csrf-state-xyz",
+            "csrf-state-xyz",
+        )
+        mock_flow.credentials = web_app.Credentials(
+            token="secret-access-token-value",
+            refresh_token="secret-refresh-token-value",
+            token_uri="https://oauth2.googleapis.com/token",
+            client_id=cfg.google_client_id,
+            client_secret=cfg.google_client_secret,
+            scopes=[cfg.oauth_scope],
+            expiry=(datetime.now(UTC) + timedelta(hours=1)).replace(tzinfo=None),
+        )
+
+        mock_service = MagicMock()
+        mock_service.about().get().execute.return_value = {
+            "user": {"emailAddress": "tester@example.com"}
+        }
+
+        with (
+            patch.object(web_app, "load_web_config", return_value=cfg),
+            patch.object(web_app, "_build_oauth_flow", return_value=mock_flow),
+            patch.object(web_app, "_build_drive_service", return_value=mock_service),
+        ):
+            with TestClient(
+                web_app.app, base_url="https://drive-organizer.vercel.app"
+            ) as client:
+                login_res = client.get("/auth/login", follow_redirects=False)
+                self.assertEqual(login_res.status_code, 302)
+                self.assertIn("accounts.google.com", login_res.headers["location"])
+                self.assertIn(web_app.OAUTH_FLOW_COOKIE_NAME, client.cookies)
+
+                bad_state = client.get(
+                    "/auth/callback?code=abc&state=wrong-state",
+                    follow_redirects=False,
+                )
+                self.assertEqual(bad_state.status_code, 400)
+
+                cb_res = client.get(
+                    "/auth/callback?code=auth-code-123&state=csrf-state-xyz",
+                    follow_redirects=False,
+                )
+                self.assertEqual(cb_res.status_code, 302)
+                self.assertEqual(cb_res.headers["location"], "/")
+                set_cookie_header = cb_res.headers.get("set-cookie", "")
+                self.assertIn("HttpOnly", set_cookie_header)
+                self.assertIn("Secure", set_cookie_header)
+
+                raw_session_cookie = client.cookies.get(web_app.SESSION_COOKIE_NAME, "")
+                self.assertTrue(raw_session_cookie)
+                self.assertNotIn("secret-access-token-value", raw_session_cookie)
+                self.assertNotIn("secret-refresh-token-value", raw_session_cookie)
+                self.assertNotIn(cfg.google_client_secret, raw_session_cookie)
+
+                cfg_res = client.get("/api/config").json()
+                self.assertTrue(cfg_res["authenticated"])
+                self.assertEqual(cfg_res["user_email"], "tester@example.com")
+
+                logout_res = client.post("/auth/logout")
+                self.assertEqual(logout_res.status_code, 200)
+                self.assertFalse(client.get("/api/config").json()["authenticated"])
+
+
+class TestStatelessDriveEndpoints(unittest.TestCase):
+    """Tests for scanning, snippets, plan rules, Picker mode, and selective live apply."""
+
+    def test_unauthenticated_drive_endpoints_return_401(self) -> None:
+        cfg = _make_config(scope_mode="testing")
+        with patch.object(web_app, "load_web_config", return_value=cfg):
+            with TestClient(web_app.app) as client:
+                self.assertEqual(client.post("/api/drive/scan", json={}).status_code, 401)
+                self.assertEqual(client.post("/api/drive/snippets", json={}).status_code, 401)
+                self.assertEqual(client.post("/api/drive/plan", json={}).status_code, 401)
+                self.assertEqual(
+                    client.post("/api/drive/apply", json={"confirmed": True}).status_code,
+                    401,
                 )
 
-            cfg = od.OrganizerConfig(plan_csv_file=csv_path)
-            with (
-                patch.object(web_app, "load_dotenv"),
-                patch.object(od, "load_config", return_value=cfg),
-            ):
-                resp = self.client.get("/api/plan")
-
-        self.assertEqual(resp.status_code, 200)
-        data = resp.get_json()
-        self.assertTrue(data["exists"])
-        self.assertEqual(data["total"], 1)
-        self.assertEqual(data["renamed_count"], 1)
-        self.assertEqual(
-            data["items"][0]["proposed_filename"],
-            "2026-05-12 Ceremony Stage.jpg",
+    def test_public_picker_token_and_selected_scan(self) -> None:
+        cfg = _make_config(scope_mode="public")
+        mock_service = MagicMock()
+        mock_scan = od.ScanResult(
+            root_id="root_id",
+            folders=[
+                od.DriveFolderNode(
+                    folder_id="fld_1",
+                    name="Photos",
+                    parent_ids=["root_id"],
+                    folder_path="Photos",
+                    depth=1,
+                )
+            ],
+            files=[
+                od.DriveFileItem(
+                    file_id="f1",
+                    original_name="notes.txt",
+                    mime_type="text/plain",
+                    parent_ids=["fld_1"],
+                    original_folder_hint="Photos",
+                    is_in_root=False,
+                    created_time="2026-06-01T10:00:00Z",
+                    modified_time="2026-06-01T10:00:00Z",
+                    size_bytes=120,
+                )
+            ],
         )
 
-    def test_run_requires_confirmation_for_live_and_tracks_dry_run(self) -> None:
-        # Unconfirmed live run must be rejected
-        resp_unconfirmed = self.client.post(
-            "/api/run", json={"mode": "live", "confirmed": False}
-        )
-        self.assertEqual(resp_unconfirmed.status_code, 400)
-
-        done_event = threading.Event()
-
-        def fake_run(config, *, progress_callback=None):
-            if progress_callback:
-                progress_callback("Flattening folders", 25, "Scanning Drive...")
-                progress_callback("Analyzing with LLM", 65, "Classifying batch 1/1...")
-                progress_callback("Sorting files", 90, "Preparing plan...")
-            done_event.set()
-            return []
-
-        cfg = od.OrganizerConfig(dry_run=True, plan_csv_file=Path("drive_cleanup_plan.csv"))
         with (
-            patch.object(web_app, "load_dotenv"),
-            patch.object(od, "load_config", return_value=cfg),
-            patch.object(od, "run_organizer", side_effect=fake_run),
+            patch.object(web_app, "load_web_config", return_value=cfg),
+            patch.object(web_app, "_build_drive_service", return_value=mock_service),
+            patch.object(od, "scan_selected_drive_items", return_value=mock_scan) as mock_sel,
         ):
-            resp_start = self.client.post("/api/run", json={"mode": "dry_run"})
-            self.assertEqual(resp_start.status_code, 202)
-            self.assertTrue(done_event.wait(timeout=2.0))
+            with TestClient(web_app.app) as client:
+                _sign_in_test_client(client, cfg, access_token="picker-oauth-token")
 
-        # Wait briefly for worker thread to invoke finish_success
-        for _ in range(20):
-            prog = self.client.get("/api/progress").get_json()
-            if not prog["running"]:
-                break
-            threading.Event().wait(0.02)
+                token_res = client.get("/api/auth/picker-token")
+                self.assertEqual(token_res.status_code, 200)
+                self.assertEqual(token_res.json()["access_token"], "picker-oauth-token")
+                self.assertEqual(token_res.json()["app_id"], "1234567890")
 
-        self.assertEqual(prog["phase"], "Completed")
-        self.assertEqual(prog["percent"], 100)
-        self.assertFalse(prog["running"])
+                empty_scan = client.post("/api/drive/scan", json={"selected_ids": []})
+                self.assertEqual(empty_scan.status_code, 400)
 
-    def test_run_blocks_concurrent_jobs(self) -> None:
-        self.assertTrue(web_app.run_state.try_start("dry_run"))
-        with (
-            patch.object(web_app, "load_dotenv"),
-            patch.object(od, "load_config", return_value=od.OrganizerConfig()),
-        ):
-            resp = self.client.post("/api/run", json={"mode": "dry_run"})
-        self.assertEqual(resp.status_code, 409)
+                ok_scan = client.post("/api/drive/scan", json={"selected_ids": ["fld_1"]})
+                self.assertEqual(ok_scan.status_code, 200)
+                data = ok_scan.json()
+                self.assertEqual(len(data["files"]), 1)
+                self.assertTrue(data["files"][0]["needs_snippet"])
+                mock_sel.assert_called_once()
 
-    def test_open_in_chrome_prefers_chrome_and_falls_back(self) -> None:
-        mock_browser = MagicMock()
-        mock_browser.open.return_value = True
-        with (
-            patch.object(
-                web_app, "_find_chrome_executable", return_value=Path("C:/Chrome/chrome.exe")
-            ),
-            patch.object(web_app.webbrowser, "register") as mock_register,
-            patch.object(web_app.webbrowser, "get", return_value=mock_browser),
-        ):
-            opened = web_app.open_in_chrome("http://127.0.0.1:8000")
-
-        self.assertTrue(opened)
-        mock_register.assert_called_once()
-        mock_browser.open.assert_called_once_with("http://127.0.0.1:8000", new=1)
+    def test_snippets_plan_and_selective_checkbox_apply(self) -> None:
+        cfg = _make_config(scope_mode="testing")
+        mock_service = MagicMock()
 
         with (
-            patch.object(web_app, "_find_chrome_executable", return_value=None),
-            patch.object(web_app.webbrowser, "get", side_effect=webbrowser.Error),
-            patch.object(web_app.webbrowser, "open", return_value=True) as mock_fallback,
+            patch.object(web_app, "load_web_config", return_value=cfg),
+            patch.object(web_app, "_build_drive_service", return_value=mock_service),
+            patch.object(od, "extract_content_snippet", return_value="Sprint plan"),
+            patch.object(od, "flatten_to_root", return_value=(1, 0)) as mock_flatten,
+            patch.object(od, "apply_phase2_organization", return_value=1) as mock_apply,
         ):
-            opened_fallback = web_app.open_in_chrome("http://127.0.0.1:8000")
+            with TestClient(web_app.app) as client:
+                _sign_in_test_client(client, cfg)
 
-        self.assertTrue(opened_fallback)
-        mock_fallback.assert_called_once_with("http://127.0.0.1:8000", new=1)
+                snip_res = client.post(
+                    "/api/drive/snippets",
+                    json={
+                        "items": [
+                            {
+                                "file_id": "f1",
+                                "original_name": "plan.txt",
+                                "mime_type": "text/plain",
+                                "size_bytes": 42,
+                            }
+                        ]
+                    },
+                )
+                self.assertEqual(snip_res.status_code, 200)
+                self.assertEqual(snip_res.json()["snippets"], {"f1": "Sprint plan"})
+
+                now_year = datetime.now(UTC).strftime("%Y")
+                plan_res = client.post(
+                    "/api/drive/plan",
+                    json={
+                        "files": [
+                            {
+                                "file_id": "f1",
+                                "original_name": "IMG_20260512_143022.jpg",
+                                "mime_type": "image/jpeg",
+                                "parent_ids": ["fld_a"],
+                                "original_folder_hint": "Old",
+                                "is_in_root": False,
+                                "created_time": f"{now_year}-05-12T10:00:00Z",
+                                "modified_time": f"{now_year}-05-12T10:00:00Z",
+                                "size_bytes": 2048,
+                            },
+                            {
+                                "file_id": "f2",
+                                "original_name": "nvidia_driver_560.81_setup.exe",
+                                "mime_type": "application/octet-stream",
+                                "parent_ids": ["fld_a"],
+                                "original_folder_hint": "Drivers",
+                                "is_in_root": False,
+                                "created_time": f"{now_year}-06-01T10:00:00Z",
+                                "modified_time": f"{now_year}-06-01T10:00:00Z",
+                                "size_bytes": 4096,
+                            },
+                        ],
+                        "decisions": [
+                            {
+                                "index": 0,
+                                "main_folder": "Photos and Media",
+                                "subfolder": "01_grad",
+                                "clean_filename": "Ceremony Stage",
+                            },
+                            {
+                                "index": 1,
+                                "main_folder": "Software and Drivers",
+                                "subfolder": "GPU Drivers",
+                                "clean_filename": "Ignored Name",
+                            },
+                        ],
+                    },
+                )
+                self.assertEqual(plan_res.status_code, 200)
+                plan_items = plan_res.json()["items"]
+                self.assertEqual(
+                    plan_items[0]["proposed_filename"],
+                    f"{now_year}-05-12 Ceremony Stage.jpg",
+                )
+                self.assertEqual(
+                    plan_items[1]["proposed_filename"],
+                    "nvidia_driver_560.81_setup.exe",
+                )
+
+                unconfirmed = client.post(
+                    "/api/drive/apply",
+                    json={
+                        "confirmed": False,
+                        "root_id": "root_id",
+                        "selected_items": [plan_items[0]],
+                    },
+                )
+                self.assertEqual(unconfirmed.status_code, 400)
+
+                # Apply ONLY the first checked file (f1), skipping f2
+                apply_res = client.post(
+                    "/api/drive/apply",
+                    json={
+                        "confirmed": True,
+                        "root_id": "root_id",
+                        "root_existing_names": [],
+                        "folders": [],
+                        "selected_items": [plan_items[0]],
+                    },
+                )
+                self.assertEqual(apply_res.status_code, 200)
+                self.assertEqual(apply_res.json()["applied_count"], 1)
+                self.assertEqual(len(mock_apply.call_args.args[2]), 1)
+                self.assertEqual(mock_apply.call_args.args[2][0].file_id, "f1")
+                mock_flatten.assert_called_once()
+
+    def test_load_web_config_rejects_invalid_scope_mode(self) -> None:
+        with patch.dict(os.environ, {"SCOPE_MODE": "invalid"}, clear=False):
+            with self.assertRaises(ValueError):
+                web_app.load_web_config()
 
 
 if __name__ == "__main__":

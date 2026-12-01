@@ -491,5 +491,80 @@ class TestBackoffAndDryRunPipeline(unittest.TestCase):
         self.assertEqual(call.kwargs["json"]["response_format"], {"type": "json_object"})
 
 
+class TestPickerScanAndResilientMoves(unittest.TestCase):
+    """Tests for Google Picker subtree scanning and drive.file parent fallback."""
+
+    def test_scan_selected_drive_items_walks_folders_and_skips_excluded(self) -> None:
+        service = MagicMock()
+        service.files().get().execute.side_effect = [
+            {"id": "root_id"},
+            {
+                "id": "fld_keep",
+                "name": "Project Assets",
+                "mimeType": od.FOLDER_MIME_TYPE,
+                "parents": ["root_id"],
+                "trashed": False,
+                "capabilities": {"canTrash": True},
+            },
+            {
+                "id": "fld_colab",
+                "name": "Colab Notebooks",
+                "mimeType": od.FOLDER_MIME_TYPE,
+                "parents": ["root_id"],
+                "trashed": False,
+            },
+            {
+                "id": "file_direct",
+                "name": "receipt.pdf",
+                "mimeType": "application/pdf",
+                "parents": ["root_id"],
+                "createdTime": "2026-07-01T10:00:00Z",
+                "size": "512",
+                "trashed": False,
+            },
+        ]
+
+        children = [
+            {
+                "id": "file_inside",
+                "name": "notes.md",
+                "mimeType": "text/markdown",
+                "parents": ["fld_keep"],
+                "createdTime": "2026-07-02T10:00:00Z",
+                "size": "256",
+            }
+        ]
+
+        with patch.object(od, "_paginate_drive_query", return_value=children):
+            scan = od.scan_selected_drive_items(
+                service,
+                ["fld_keep", "fld_colab", "file_direct"],
+                frozenset({"colab notebooks"}),
+            )
+
+        self.assertEqual([f.file_id for f in scan.files], ["file_inside", "file_direct"])
+        self.assertEqual(scan.files[0].original_folder_hint, "Project Assets")
+        self.assertTrue(scan.files[1].is_in_root)
+        self.assertEqual([fld.folder_id for fld in scan.folders], ["fld_keep"])
+
+    def test_resilient_parent_update_falls_back_on_403(self) -> None:
+        service = MagicMock()
+        service.files().update().execute.side_effect = [
+            _make_http_error(403, "insufficientFilePermissions"),
+            {"id": "file_1", "name": "file.txt", "parents": ["dest_id"]},
+        ]
+
+        od._update_file_parents_resilient(
+            service,
+            file_id="file_1",
+            add_parent="dest_id",
+            remove_parents="unselected_parent",
+            body={"name": "file.txt"},
+        )
+        last_kwargs = service.files().update.call_args.kwargs
+        self.assertEqual(last_kwargs["addParents"], "dest_id")
+        self.assertNotIn("removeParents", last_kwargs)
+
+
 if __name__ == "__main__":
     unittest.main()

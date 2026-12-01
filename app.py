@@ -1,429 +1,1009 @@
-"""Minimalist local Flask web UI for the Google Drive Organizer."""
+"""Multi-user stateless FastAPI web application for Google Drive Organizer."""
 
 from __future__ import annotations
 
 import argparse
-import csv
+import base64
+import hashlib
+import json
 import logging
 import os
-import shutil
-import socket
-import sys
-import threading
-import time
-import webbrowser
-from collections import deque
-from datetime import datetime
+import re
+import secrets
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlsplit
+from xml.sax.saxutils import escape as xml_escape
 
-import requests
+import uvicorn
+from cryptography.fernet import Fernet, InvalidToken
 from dotenv import load_dotenv
-from flask import Flask, Response, jsonify, render_template, request
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from google.auth.exceptions import RefreshError
+from google.auth.transport.requests import Request as GoogleAuthRequest
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import Flow
+from googleapiclient.discovery import build
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+from pydantic import BaseModel, Field
 
 import organize_drive as od
 
+os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
+
 APP_DIR = Path(__file__).resolve().parent
-app = Flask(__name__, template_folder=str(APP_DIR / "templates"))
+SESSION_COOKIE_NAME = "gdo_session"
+OAUTH_FLOW_COOKIE_NAME = "gdo_oauth_flow"
+SESSION_MAX_AGE_SECONDS = 7 * 24 * 3600
+OAUTH_FLOW_MAX_AGE_SECONDS = 600
+TESTING_SCOPE = "https://www.googleapis.com/auth/drive"
+PUBLIC_SCOPE = "https://www.googleapis.com/auth/drive.file"
+YEAR_SUBFOLDER_RE = re.compile(r"^\d{4}$")
+
+_FALLBACK_SESSION_SECRET = secrets.token_hex(32)
+_WARNED_EPHEMERAL_SECRET = False
+
+logger = logging.getLogger("drive_organizer.web")
 
 
-class RunStateManager:
-    """Thread-safe tracker for organizer execution state, progress, and live logs."""
+@dataclass(frozen=True)
+class WebAppConfig:
+    """Runtime settings for the multi-user FastAPI application."""
 
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._running = False
-        self._mode: str | None = None
-        self._phase = "Idle"
-        self._percent = 0
-        self._message = "Ready to run."
-        self._logs: deque[dict[str, str]] = deque(maxlen=150)
-        self._error: str | None = None
-        self._last_finished_at: str | None = None
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    redirect_uri: str = "http://localhost:8000/auth/callback"
+    app_base_url: str = "http://localhost:8000"
+    secret_key: str = ""
+    scope_mode: str = "testing"
+    google_picker_api_key: str = ""
+    google_app_id: str = ""
+    excluded_folders: tuple[str, ...] = ("Colab Notebooks",)
 
-    def try_start(self, mode: str) -> bool:
-        """Atomically transition to running state if idle; return False if already running."""
-        with self._lock:
-            if self._running:
-                return False
-            self._running = True
-            self._mode = mode
-            self._phase = "Flattening folders"
-            self._percent = 2
-            self._message = (
-                "Starting dry run..." if mode == "dry_run" else "Starting live organization..."
-            )
-            self._error = None
-            self._logs.clear()
-            self._append_log_unlocked("INFO", self._message)
-            return True
+    @property
+    def oauth_configured(self) -> bool:
+        """Return True when Google OAuth web client credentials are set."""
+        return bool(self.google_client_id and self.google_client_secret)
 
-    def update_progress(self, phase: str, percent: int, message: str) -> None:
-        """Update phase, percentage, and current message, logging milestone changes."""
-        clamped = max(0, min(100, int(percent)))
-        with self._lock:
-            changed = message != self._message or phase != self._phase
-            self._phase = phase
-            self._percent = clamped
-            self._message = message
-            if changed and message:
-                self._append_log_unlocked("INFO", f"[{phase}] {message}")
-
-    def append_log(self, level: str, message: str) -> None:
-        """Append a timestamped log line to the compact feed."""
-        with self._lock:
-            self._append_log_unlocked(level, message)
-
-    def _append_log_unlocked(self, level: str, message: str) -> None:
-        timestamp = datetime.now().strftime("%H:%M:%S")
-        if self._logs and self._logs[-1]["message"] == message:
-            return
-        self._logs.append({"time": timestamp, "level": level, "message": message})
-
-    def finish_success(self, final_message: str) -> None:
-        """Mark the current run as completed."""
-        with self._lock:
-            self._running = False
-            self._phase = "Completed"
-            self._percent = 100
-            self._message = final_message
-            self._last_finished_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            self._append_log_unlocked("INFO", final_message)
-
-    def finish_error(self, error_message: str) -> None:
-        """Mark the current run as failed with an error message."""
-        with self._lock:
-            self._running = False
-            self._phase = "Error"
-            self._error = error_message
-            self._message = error_message
-            self._last_finished_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            self._append_log_unlocked("ERROR", error_message)
-
-    def snapshot(self) -> dict[str, Any]:
-        """Return a JSON-serializable copy of the current progress state."""
-        with self._lock:
-            return {
-                "running": self._running,
-                "mode": self._mode,
-                "phase": self._phase,
-                "percent": self._percent,
-                "message": self._message,
-                "logs": list(self._logs),
-                "error": self._error,
-                "last_finished_at": self._last_finished_at,
-            }
+    @property
+    def oauth_scope(self) -> str:
+        """Return the active Google Drive OAuth scope for the configured mode."""
+        return PUBLIC_SCOPE if self.scope_mode == "public" else TESTING_SCOPE
 
 
-class _OrganizerLogHandler(logging.Handler):
-    """Forward drive_organizer logger records into RunStateManager."""
+class CookieCipher:
+    """Signed and encrypted stateless HTTP-only session cookie codec."""
 
-    def __init__(self, state_manager: RunStateManager) -> None:
-        super().__init__()
-        self._state = state_manager
-
-    def emit(self, record: logging.LogRecord) -> None:
-        try:
-            msg = self.format(record)
-            self._state.append_log(record.levelname, msg)
-        except Exception:
-            self.handleError(record)
-
-
-run_state = RunStateManager()
-
-
-def _find_chrome_executable() -> Path | None:
-    """Locate the local Google Chrome executable if installed."""
-    candidates: list[Path] = []
-    if sys.platform.startswith("win"):
-        for env_var in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
-            base = os.getenv(env_var)
-            if base:
-                candidates.append(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe")
-    elif sys.platform == "darwin":
-        candidates.append(
-            Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    def __init__(self, secret: str) -> None:
+        digest = hashlib.sha256(secret.encode("utf-8")).digest()
+        self._fernet = Fernet(base64.urlsafe_b64encode(digest))
+        self._serializer = URLSafeTimedSerializer(
+            secret,
+            salt="gdo-session-v1",
+            signer_kwargs={"digest_method": hashlib.sha256},
         )
-    else:
-        for binary in ("google-chrome", "google-chrome-stable", "chromium-browser", "chromium"):
-            found = shutil.which(binary)
-            if found:
-                candidates.append(Path(found))
 
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-    return None
+    def seal(self, payload: dict[str, Any]) -> str:
+        """Serialize, encrypt, and sign a JSON payload into an opaque token."""
+        raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        encrypted = self._fernet.encrypt(raw).decode("ascii")
+        return str(self._serializer.dumps(encrypted))
 
-
-def open_in_chrome(url: str) -> bool:
-    """Open the local app URL in Google Chrome, falling back to the default browser."""
-    chrome_path = _find_chrome_executable()
-    if chrome_path is not None:
+    def unseal(self, token: str | None, *, max_age: int) -> dict[str, Any] | None:
+        """Verify signature and decrypt a token within max_age seconds, or return None."""
+        if not token:
+            return None
         try:
-            webbrowser.register(
-                "google-chrome-app",
-                None,
-                webbrowser.BackgroundBrowser(str(chrome_path)),
-                preferred=False,
-            )
-            return bool(webbrowser.get("google-chrome-app").open(url, new=1))
-        except webbrowser.Error:
-            pass
-
-    for browser_name in ("google-chrome", "chrome", "chromium"):
-        try:
-            return bool(webbrowser.get(browser_name).open(url, new=1))
-        except webbrowser.Error:
-            continue
-
-    return bool(webbrowser.open(url, new=1))
+            encrypted = self._serializer.loads(token, max_age=max_age)
+            if not isinstance(encrypted, str):
+                return None
+            decrypted = self._fernet.decrypt(encrypted.encode("ascii"), ttl=max_age)
+            parsed = json.loads(decrypted.decode("utf-8"))
+        except (
+            SignatureExpired,
+            BadSignature,
+            InvalidToken,
+            ValueError,
+            TypeError,
+            UnicodeDecodeError,
+        ):
+            return None
+        return parsed if isinstance(parsed, dict) else None
 
 
-def _launch_browser_when_ready(host: str, port: int, url: str) -> None:
-    """Wait until the local HTTP server accepts connections, then open Chrome."""
-    connect_host = "127.0.0.1" if host in {"0.0.0.0", ""} else host
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline:
-        try:
-            with socket.create_connection((connect_host, port), timeout=0.2):
-                break
-        except OSError:
-            time.sleep(0.1)
-    open_in_chrome(url)
+class ScanRequestPayload(BaseModel):
+    """Request body for scanning Drive items in testing or public Picker mode."""
+
+    excluded_folders: list[str] = Field(default_factory=lambda: ["Colab Notebooks"])
+    selected_ids: list[str] = Field(default_factory=list)
 
 
-def _check_setup_status() -> dict[str, Any]:
-    """Inspect credentials.json, token.json, and configured LLM readiness."""
+class SnippetItemPayload(BaseModel):
+    """Minimal file descriptor for extracting a 500-character content snippet."""
+
+    file_id: str
+    original_name: str
+    mime_type: str
+    size_bytes: int = 0
+
+
+class SnippetsRequestPayload(BaseModel):
+    """Batch request body for content snippet extraction."""
+
+    items: list[SnippetItemPayload] = Field(default_factory=list, max_length=30)
+
+
+class ScannedFilePayload(BaseModel):
+    """Serialized Drive file metadata passed back for final plan generation."""
+
+    file_id: str
+    original_name: str
+    mime_type: str
+    parent_ids: list[str] = Field(default_factory=list)
+    original_folder_hint: str = ""
+    is_in_root: bool = False
+    created_time: str = ""
+    modified_time: str = ""
+    size_bytes: int = 0
+    can_move: bool = True
+    can_rename: bool = True
+    flattened_root_name: str = ""
+
+
+class RawDecisionPayload(BaseModel):
+    """Client-side LLM classification decision for a single scanned file."""
+
+    index: int
+    main_folder: str = "Needs Review"
+    subfolder: str = ""
+    clean_filename: str = ""
+
+
+class PlanRequestPayload(BaseModel):
+    """Request body for finalizing a dry-run organization plan."""
+
+    files: list[ScannedFilePayload] = Field(default_factory=list)
+    decisions: list[RawDecisionPayload] = Field(default_factory=list)
+
+
+class FolderNodePayload(BaseModel):
+    """Serialized folder metadata used during live Phase 1 cleanup."""
+
+    folder_id: str
+    name: str
+    parent_ids: list[str] = Field(default_factory=list)
+    folder_path: str = ""
+    depth: int = 1
+    can_trash: bool = True
+
+
+class SelectedPlanPayload(BaseModel):
+    """User-approved plan row to apply directly in Google Drive."""
+
+    file_id: str
+    original_filename: str
+    original_folder_path: str = "(Root)"
+    flattened_root_filename: str = ""
+    proposed_main_folder: str
+    proposed_subfolder: str = ""
+    proposed_filename: str
+    renamed: bool = False
+    mime_type: str = "application/octet-stream"
+    created_date: str = ""
+    size_bytes: int = 0
+    can_move: bool = True
+    can_rename: bool = True
+    parent_ids: list[str] = Field(default_factory=list)
+    is_in_root: bool = False
+
+
+class ApplyRequestPayload(BaseModel):
+    """Request body for applying user-checked live changes to Google Drive."""
+
+    confirmed: bool = False
+    root_id: str = "root"
+    root_existing_names: list[str] = Field(default_factory=list)
+    folders: list[FolderNodePayload] = Field(default_factory=list)
+    selected_items: list[SelectedPlanPayload] = Field(default_factory=list)
+
+
+def _derive_app_id(client_id: str) -> str:
+    """Derive the Google Cloud Project number prefix from an OAuth Client ID."""
+    prefix = client_id.split("-", 1)[0].strip()
+    return prefix if prefix.isdigit() else ""
+
+
+def _resolve_configured_base_url(redirect_uri: str) -> str:
+    """Resolve canonical APP_BASE_URL from env, Vercel host env vars, or redirect URI."""
+    explicit = os.getenv("APP_BASE_URL", "").strip().rstrip("/")
+    if explicit:
+        return explicit
+
+    vercel_host = (
+        os.getenv("VERCEL_PROJECT_PRODUCTION_URL", "").strip()
+        or os.getenv("VERCEL_URL", "").strip()
+    )
+    if vercel_host:
+        normalized = (
+            vercel_host if "://" in vercel_host else f"https://{vercel_host}"
+        )
+        return normalized.rstrip("/")
+
+    parsed = urlsplit(redirect_uri)
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+    return "http://localhost:8000"
+
+
+def load_web_config() -> WebAppConfig:
+    """Load web application settings from `.env` and process environment."""
+    global _WARNED_EPHEMERAL_SECRET
     load_dotenv(override=True)
-    config_error: str | None = None
-    try:
-        config = od.load_config()
-    except ValueError as exc:
-        config_error = str(exc)
-        config = od.OrganizerConfig()
 
-    credentials_ready = config.credentials_file.is_file()
-    token_ready = config.token_file.is_file()
-    if credentials_ready:
-        credentials_label = (
-            "credentials.json ready (signed in)"
-            if token_ready
-            else "credentials.json ready (OAuth on first run)"
+    scope_mode = os.getenv("SCOPE_MODE", "testing").strip().lower() or "testing"
+    if scope_mode not in {"testing", "public"}:
+        raise ValueError("Unsupported SCOPE_MODE. Expected 'testing' or 'public'.")
+
+    secret_key = (
+        os.getenv("SECRET_KEY", "").strip()
+        or os.getenv("SESSION_SECRET_KEY", "").strip()
+    )
+    if not secret_key:
+        secret_key = _FALLBACK_SESSION_SECRET
+        if not _WARNED_EPHEMERAL_SECRET:
+            logger.warning(
+                "SECRET_KEY is not set; using an ephemeral secret for this process."
+            )
+            _WARNED_EPHEMERAL_SECRET = True
+
+    client_id = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+    client_secret = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
+    redirect_uri = (
+        os.getenv("REDIRECT_URI", "http://localhost:8000/auth/callback").strip()
+        or "http://localhost:8000/auth/callback"
+    )
+    app_base_url = _resolve_configured_base_url(redirect_uri)
+    picker_key = os.getenv("GOOGLE_PICKER_API_KEY", "").strip()
+    app_id = os.getenv("GOOGLE_APP_ID", "").strip() or _derive_app_id(client_id)
+
+    raw_excluded = os.getenv("EXCLUDED_FOLDERS", "Colab Notebooks")
+    excluded_list: list[str] = []
+    seen_excluded: set[str] = set()
+    for entry in raw_excluded.split(","):
+        cleaned = entry.strip()
+        if cleaned and cleaned.casefold() not in seen_excluded:
+            seen_excluded.add(cleaned.casefold())
+            excluded_list.append(cleaned)
+    if "colab notebooks" not in seen_excluded:
+        excluded_list.insert(0, "Colab Notebooks")
+
+    return WebAppConfig(
+        google_client_id=client_id,
+        google_client_secret=client_secret,
+        redirect_uri=redirect_uri,
+        app_base_url=app_base_url,
+        secret_key=secret_key,
+        scope_mode=scope_mode,
+        google_picker_api_key=picker_key,
+        google_app_id=app_id,
+        excluded_folders=tuple(excluded_list),
+    )
+
+
+def _is_secure_request(request: Request, cfg: WebAppConfig) -> bool:
+    """Return True when session cookies should carry the Secure attribute."""
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return (
+        cfg.app_base_url.lower().startswith("https://")
+        or cfg.redirect_uri.lower().startswith("https://")
+        or request.url.scheme == "https"
+        or forwarded_proto == "https"
+    )
+
+
+def _build_oauth_flow(cfg: WebAppConfig, *, state: str | None = None) -> Flow:
+    """Construct a Google Web Application OAuth 2.0 Flow from environment config."""
+    client_config = {
+        "web": {
+            "client_id": cfg.google_client_id,
+            "client_secret": cfg.google_client_secret,
+            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+            "token_uri": "https://oauth2.googleapis.com/token",
+        }
+    }
+    return Flow.from_client_config(
+        client_config,
+        scopes=[cfg.oauth_scope],
+        state=state,
+        redirect_uri=cfg.redirect_uri,
+    )
+
+
+def _format_expiry_iso(expiry: datetime | None) -> str:
+    """Format credential expiry as an ISO-8601 UTC string."""
+    if expiry is None:
+        return ""
+    if expiry.tzinfo is None:
+        return expiry.replace(tzinfo=UTC).isoformat()
+    return expiry.astimezone(UTC).isoformat()
+
+
+def _parse_naive_utc_expiry(raw_iso: str) -> datetime | None:
+    """Parse an ISO-8601 expiry into naive UTC (required by google-auth)."""
+    if not raw_iso:
+        return None
+    dt = od.parse_drive_datetime(raw_iso)
+    if dt is None:
+        return None
+    return dt.astimezone(UTC).replace(tzinfo=None)
+
+
+def _serialize_session_cookie(
+    creds: Credentials,
+    cfg: WebAppConfig,
+    user_email: str,
+) -> str:
+    """Encrypt and sign OAuth tokens (never client_secret) into a cookie value."""
+    cipher = CookieCipher(cfg.secret_key)
+    payload = {
+        "t": creds.token or "",
+        "r": creds.refresh_token or "",
+        "e": _format_expiry_iso(creds.expiry),
+        "s": cfg.scope_mode,
+        "u": user_email,
+    }
+    return cipher.seal(payload)
+
+
+def _set_session_cookie(
+    response: Response,
+    request: Request,
+    cfg: WebAppConfig,
+    token_value: str,
+) -> None:
+    """Attach the signed, encrypted HttpOnly session cookie to the response."""
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token_value,
+        max_age=SESSION_MAX_AGE_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=_is_secure_request(request, cfg),
+        path="/",
+    )
+
+
+def _get_authenticated_credentials(
+    request: Request,
+    response: Response,
+    cfg: WebAppConfig,
+) -> tuple[Credentials, str]:
+    """Read, verify, and refresh Google OAuth credentials from the session cookie."""
+    cipher = CookieCipher(cfg.secret_key)
+    raw_cookie = request.cookies.get(SESSION_COOKIE_NAME)
+    session = cipher.unseal(raw_cookie, max_age=SESSION_MAX_AGE_SECONDS)
+    if not session or not session.get("t"):
+        raise HTTPException(status_code=401, detail="Please sign in with Google first.")
+    if session.get("s") != cfg.scope_mode:
+        raise HTTPException(
+            status_code=401,
+            detail="OAuth scope mode changed. Please sign in with Google again.",
         )
-    else:
-        credentials_label = f"Missing {config.credentials_file.name}"
 
-    provider_display_map = {
-        "ollama": "Ollama",
-        "openrouter": "OpenRouter",
-        "gemini": "Gemini",
-        "groq": "Groq",
-    }
-    provider_model_map = {
-        "ollama": config.ollama_model,
-        "openrouter": config.openrouter_model,
-        "gemini": config.gemini_model,
-        "groq": config.groq_model,
-    }
-    llm_ready = False
-    llm_provider_display = provider_display_map.get(config.llm_provider, config.llm_provider)
-    llm_model = provider_model_map.get(config.llm_provider, "")
-    llm_label = f"{llm_provider_display} · {llm_model}"
+    creds = Credentials(
+        token=str(session.get("t", "")),
+        refresh_token=str(session.get("r", "")) or None,
+        token_uri="https://oauth2.googleapis.com/token",
+        client_id=cfg.google_client_id,
+        client_secret=cfg.google_client_secret,
+        scopes=[cfg.oauth_scope],
+        expiry=_parse_naive_utc_expiry(str(session.get("e", ""))),
+    )
+    user_email = str(session.get("u", ""))
 
-    if config_error:
-        llm_label = config_error
-    elif config.llm_provider == "ollama":
+    if creds.expired:
+        if not creds.refresh_token:
+            raise HTTPException(
+                status_code=401,
+                detail="Google session expired. Please sign in again.",
+            )
         try:
-            resp = requests.get(f"{config.ollama_base_url}/api/tags", timeout=3)
-            resp.raise_for_status()
-            models_payload = resp.json().get("models", [])
-            available = {
-                str(m.get("name", "")).strip()
-                for m in models_payload
-                if isinstance(m, dict)
-            }
-            base_names = {name.split(":")[0] for name in available}
-            target_base = config.ollama_model.split(":")[0]
-            if config.ollama_model in available or target_base in base_names:
-                llm_ready = True
-                llm_label = f"Ollama ready · {config.ollama_model}"
-            else:
-                llm_ready = False
-                llm_label = f"Ollama running — pull {config.ollama_model}"
-        except requests.RequestException:
-            llm_ready = False
-            llm_label = f"Ollama offline ({config.ollama_base_url})"
-    elif config.llm_provider == "openrouter":
-        key = config.openrouter_api_key
-        if key and key != "your_openrouter_api_key_here":
-            llm_ready = True
-            llm_label = f"OpenRouter ready · {config.openrouter_model}"
-        else:
-            llm_ready = False
-            llm_label = "Missing OPENROUTER_API_KEY in .env"
-    elif config.llm_provider == "gemini":
-        key = config.gemini_api_key
-        if key and key != "your_gemini_api_key_here":
-            llm_ready = True
-            llm_label = f"Gemini ready · {config.gemini_model}"
-        else:
-            llm_ready = False
-            llm_label = "Missing GEMINI_API_KEY in .env"
-    elif config.llm_provider == "groq":
-        key = config.groq_api_key
-        if key and key != "your_groq_api_key_here":
-            llm_ready = True
-            llm_label = f"Groq ready · {config.groq_model}"
-        else:
-            llm_ready = False
-            llm_label = "Missing GROQ_API_KEY in .env"
+            creds.refresh(GoogleAuthRequest())
+        except RefreshError as exc:
+            raise HTTPException(
+                status_code=401,
+                detail="Google session expired or was revoked. Please sign in again.",
+            ) from exc
+        refreshed_cookie = _serialize_session_cookie(creds, cfg, user_email)
+        _set_session_cookie(response, request, cfg, refreshed_cookie)
+
+    return creds, user_email
+
+
+def _build_drive_service(creds: Credentials) -> Any:
+    """Build a Google Drive v3 API client for the authenticated user."""
+    return build("drive", "v3", credentials=creds, cache_discovery=False)
+
+
+def _parse_excluded_folders(names: list[str]) -> frozenset[str]:
+    """Normalize excluded folder names and ensure Colab Notebooks is always excluded."""
+    excluded = {name.strip().casefold() for name in names if name.strip()}
+    excluded.add("colab notebooks")
+    return frozenset(excluded)
+
+
+app = FastAPI(
+    title="Google Drive Organizer",
+    description="Minimalist multi-user Google Drive organizer with client-side LLM sorting.",
+)
+app.mount("/static", StaticFiles(directory=str(APP_DIR / "static")), name="static")
+templates = Jinja2Templates(directory=str(APP_DIR / "templates"))
+
+
+def _resolve_base_url(request: Request, cfg: WebAppConfig) -> str:
+    """Return canonical public base URL without trailing slash."""
+    return (cfg.app_base_url or str(request.base_url)).rstrip("/")
+
+
+@app.get("/", response_class=HTMLResponse)
+def index(request: Request) -> HTMLResponse:
+    """Serve the minimalist single-page Google Drive Organizer interface."""
+    cfg = load_web_config()
+    base_url = _resolve_base_url(request, cfg)
+    return templates.TemplateResponse(
+        request,
+        "index.html",
+        {"app_base_url": base_url, "canonical_url": f"{base_url}/"},
+    )
+
+
+@app.get("/privacy", response_class=HTMLResponse)
+def privacy_policy(request: Request) -> HTMLResponse:
+    """Serve the static Privacy Policy page."""
+    cfg = load_web_config()
+    base_url = _resolve_base_url(request, cfg)
+    return templates.TemplateResponse(
+        request,
+        "privacy.html",
+        {"app_base_url": base_url, "canonical_url": f"{base_url}/privacy"},
+    )
+
+
+@app.get("/terms", response_class=HTMLResponse)
+def terms_of_service(request: Request) -> HTMLResponse:
+    """Serve the static Terms of Service page."""
+    cfg = load_web_config()
+    base_url = _resolve_base_url(request, cfg)
+    return templates.TemplateResponse(
+        request,
+        "terms.html",
+        {"app_base_url": base_url, "canonical_url": f"{base_url}/terms"},
+    )
+
+
+@app.get("/robots.txt", response_class=PlainTextResponse)
+def robots_txt(request: Request) -> PlainTextResponse:
+    """Serve crawler instructions pointing to /sitemap.xml."""
+    cfg = load_web_config()
+    base_url = _resolve_base_url(request, cfg)
+    content = f"User-agent: *\nAllow: /\n\nSitemap: {base_url}/sitemap.xml\n"
+    return PlainTextResponse(content=content)
+
+
+@app.get("/sitemap.xml")
+def sitemap_xml(request: Request) -> Response:
+    """Serve XML sitemap listing public indexable routes for Google Search Console."""
+    cfg = load_web_config()
+    base_url = _resolve_base_url(request, cfg)
+    entries = [
+        (f"{base_url}/", "weekly", "1.0"),
+        (f"{base_url}/privacy", "monthly", "0.5"),
+        (f"{base_url}/terms", "monthly", "0.5"),
+    ]
+    url_nodes = "\n".join(
+        (
+            "  <url>\n"
+            f"    <loc>{xml_escape(loc)}</loc>\n"
+            f"    <changefreq>{freq}</changefreq>\n"
+            f"    <priority>{priority}</priority>\n"
+            "  </url>"
+        )
+        for loc, freq, priority in entries
+    )
+    xml_body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        f"{url_nodes}\n"
+        "</urlset>\n"
+    )
+    return Response(content=xml_body, media_type="application/xml")
+
+
+@app.get("/healthz")
+def healthz() -> dict[str, str]:
+    """Lightweight health check endpoint for container and PaaS probes."""
+    return {"status": "ok"}
+
+
+@app.get("/api/config")
+def api_config(request: Request) -> dict[str, Any]:
+    """Return runtime OAuth, Picker, and taxonomy configuration for the frontend."""
+    cfg = load_web_config()
+    cipher = CookieCipher(cfg.secret_key)
+    session = cipher.unseal(
+        request.cookies.get(SESSION_COOKIE_NAME),
+        max_age=SESSION_MAX_AGE_SECONDS,
+    )
+    authenticated = bool(
+        session and session.get("t") and session.get("s") == cfg.scope_mode
+    )
+    user_email = str(session.get("u", "")) if authenticated and session else ""
 
     return {
-        "credentials_ready": credentials_ready,
-        "token_ready": token_ready,
-        "credentials_label": credentials_label,
-        "llm_ready": llm_ready,
-        "llm_provider": llm_provider_display,
-        "llm_model": llm_model,
-        "llm_label": llm_label,
-        "plan_exists": config.plan_csv_file.is_file(),
+        "authenticated": authenticated,
+        "user_email": user_email,
+        "oauth_configured": cfg.oauth_configured,
+        "scope_mode": cfg.scope_mode,
+        "required_scope": cfg.oauth_scope,
+        "picker_enabled": cfg.scope_mode == "public",
+        "picker_api_key_configured": bool(cfg.google_picker_api_key),
+        "excluded_folders_default": ", ".join(cfg.excluded_folders),
+        "allowed_top_folders": list(od.ALLOWED_TOP_FOLDERS),
+        "batch_size": od.BATCH_SIZE,
+        "snippet_limit": od.SNIPPET_LIMIT,
     }
 
 
-def _run_organizer_worker(mode: str, config: od.OrganizerConfig) -> None:
-    """Execute the two-phase Drive organizer in a background thread."""
-    drive_logger = logging.getLogger("drive_organizer")
-    handler = _OrganizerLogHandler(run_state)
-    handler.setLevel(logging.INFO)
-    drive_logger.addHandler(handler)
-    try:
-        plans = od.run_organizer(config, progress_callback=run_state.update_progress)
-        summary_msg = (
-            f"{'Dry run' if mode == 'dry_run' else 'Live organization'} finished — "
-            f"{len(plans)} files written to {config.plan_csv_file.name}."
+@app.get("/auth/login")
+def auth_login(request: Request) -> RedirectResponse:
+    """Start the Google OAuth 2.0 Web Application sign-in redirect."""
+    cfg = load_web_config()
+    if os.getenv("VERCEL") == "1" and not (
+        os.getenv("SECRET_KEY", "").strip() or os.getenv("SESSION_SECRET_KEY", "").strip()
+    ):
+        raise HTTPException(
+            status_code=500,
+            detail="SECRET_KEY must be set in Vercel Environment Variables.",
         )
-        run_state.finish_success(summary_msg)
-    except Exception as exc:
-        drive_logger.error("Organizer failed: %s", exc)
-        run_state.finish_error(str(exc))
-    finally:
-        drive_logger.removeHandler(handler)
-
-
-@app.get("/")
-def index() -> str:
-    """Serve the minimalist single-page Google Drive Organizer interface."""
-    return render_template("index.html")
-
-
-@app.get("/api/setup-status")
-def api_setup_status() -> Response:
-    """Return readiness of credentials.json and the configured LLM provider."""
-    return jsonify(_check_setup_status())
-
-
-@app.get("/api/progress")
-def api_progress() -> Response:
-    """Return current organizer phase, progress percentage, and recent logs."""
-    return jsonify(run_state.snapshot())
-
-
-@app.post("/api/run")
-def api_run() -> tuple[Response, int]:
-    """Start a Dry Run or confirmed Live Changes job in the background."""
-    payload = request.get_json(silent=True) or {}
-    mode = str(payload.get("mode", "")).strip()
-    confirmed = bool(payload.get("confirmed", False))
-
-    if mode not in {"dry_run", "live"}:
-        return jsonify({"error": "Invalid mode. Expected 'dry_run' or 'live'."}), 400
-    if mode == "live" and not confirmed:
-        return (
-            jsonify({"error": "Live changes require explicit confirmation before running."}),
-            400,
+    if not cfg.oauth_configured:
+        raise HTTPException(
+            status_code=400,
+            detail="GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be configured on the server.",
         )
 
-    load_dotenv(override=True)
-    try:
-        config = od.load_config(dry_run_override=(mode == "dry_run"))
-    except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
-
-    if not run_state.try_start(mode):
-        return jsonify({"error": "An organizer run is already in progress."}), 409
-
-    worker = threading.Thread(
-        target=_run_organizer_worker,
-        args=(mode, config),
-        daemon=True,
+    flow = _build_oauth_flow(cfg)
+    auth_url, state = flow.authorization_url(
+        access_type="offline",
+        include_granted_scopes="true",
+        prompt="consent",
     )
-    worker.start()
-    return jsonify({"started": True, "mode": mode}), 202
-
-
-@app.get("/api/plan")
-def api_plan() -> Response:
-    """Read and return proposed or completed file moves from drive_cleanup_plan.csv."""
-    load_dotenv(override=True)
-    try:
-        config = od.load_config()
-    except ValueError:
-        config = od.OrganizerConfig()
-
-    csv_path = config.plan_csv_file
-    if not csv_path.is_file():
-        return jsonify(
-            {
-                "exists": False,
-                "total": 0,
-                "renamed_count": 0,
-                "mode_status": "",
-                "items": [],
-            }
-        )
-
-    items: list[dict[str, Any]] = []
-    renamed_count = 0
-    mode_status = ""
-    with csv_path.open("r", encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle)
-        for row in reader:
-            renamed = str(row.get("renamed", "")).strip().lower() == "true"
-            if renamed:
-                renamed_count += 1
-            status = str(row.get("status", "")).strip()
-            if not mode_status and status:
-                mode_status = status
-            items.append(
-                {
-                    "file_id": row.get("file_id", ""),
-                    "original_filename": row.get("original_filename", ""),
-                    "original_folder_path": row.get("original_folder_path", ""),
-                    "proposed_filename": row.get("proposed_filename", ""),
-                    "proposed_full_folder_path": row.get("proposed_full_folder_path", ""),
-                    "proposed_main_folder": row.get("proposed_main_folder", ""),
-                    "renamed": renamed,
-                    "status": status,
-                }
-            )
-
-    return jsonify(
+    cipher = CookieCipher(cfg.secret_key)
+    flow_cookie = cipher.seal(
         {
-            "exists": True,
-            "total": len(items),
-            "renamed_count": renamed_count,
-            "mode_status": mode_status,
-            "items": items,
+            "state": state,
+            "cv": getattr(flow, "code_verifier", None) or "",
+            "mode": cfg.scope_mode,
         }
     )
 
+    redirect = RedirectResponse(url=auth_url, status_code=302)
+    redirect.set_cookie(
+        key=OAUTH_FLOW_COOKIE_NAME,
+        value=flow_cookie,
+        max_age=OAUTH_FLOW_MAX_AGE_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=_is_secure_request(request, cfg),
+        path="/",
+    )
+    return redirect
+
+
+@app.get("/auth/callback")
+def auth_callback(
+    request: Request,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+) -> RedirectResponse:
+    """Handle Google's OAuth 2.0 callback and store credentials in an HttpOnly cookie."""
+    cfg = load_web_config()
+    if error:
+        return RedirectResponse(url=f"/?auth_error={quote(error)}", status_code=302)
+    if not cfg.oauth_configured:
+        raise HTTPException(status_code=400, detail="Google OAuth is not configured.")
+
+    cipher = CookieCipher(cfg.secret_key)
+    flow_data = cipher.unseal(
+        request.cookies.get(OAUTH_FLOW_COOKIE_NAME),
+        max_age=OAUTH_FLOW_MAX_AGE_SECONDS,
+    )
+    expected_state = str(flow_data.get("state", "")) if flow_data else ""
+    if (
+        not flow_data
+        or not state
+        or not code
+        or not expected_state
+        or not secrets.compare_digest(state, expected_state)
+    ):
+        raise HTTPException(status_code=400, detail="Invalid or expired OAuth state parameter.")
+
+    flow = _build_oauth_flow(cfg, state=expected_state)
+    code_verifier = str(flow_data.get("cv", ""))
+    if code_verifier:
+        flow.code_verifier = code_verifier
+    flow.fetch_token(code=code)
+    creds = flow.credentials
+
+    user_email = ""
+    try:
+        service = _build_drive_service(creds)
+        about = service.about().get(fields="user(emailAddress)").execute()
+        user_email = str(about.get("user", {}).get("emailAddress", ""))
+    except Exception:
+        user_email = ""
+
+    session_value = _serialize_session_cookie(creds, cfg, user_email)
+    redirect = RedirectResponse(url="/", status_code=302)
+    _set_session_cookie(redirect, request, cfg, session_value)
+    redirect.delete_cookie(key=OAUTH_FLOW_COOKIE_NAME, path="/")
+    return redirect
+
+
+@app.post("/auth/logout")
+def auth_logout() -> Response:
+    """Clear the user's encrypted OAuth session cookies."""
+    resp = Response(
+        content=json.dumps({"logged_out": True}),
+        media_type="application/json",
+    )
+    resp.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    resp.delete_cookie(key=OAUTH_FLOW_COOKIE_NAME, path="/")
+    return resp
+
+
+@app.get("/api/auth/picker-token")
+def api_picker_token(request: Request, response: Response) -> dict[str, str]:
+    """Return the user's OAuth access token for embedding Google Picker in public mode."""
+    cfg = load_web_config()
+    if cfg.scope_mode != "public":
+        raise HTTPException(
+            status_code=400,
+            detail="Google Picker token is only available when SCOPE_MODE=public.",
+        )
+    creds, _ = _get_authenticated_credentials(request, response, cfg)
+    return {
+        "access_token": creds.token or "",
+        "picker_api_key": cfg.google_picker_api_key,
+        "app_id": cfg.google_app_id,
+    }
+
+
+@app.post("/api/drive/scan")
+def api_drive_scan(
+    payload: ScanRequestPayload,
+    request: Request,
+    response: Response,
+) -> dict[str, Any]:
+    """Scan My Drive (testing) or user-selected Picker items (public) for Dry Run."""
+    cfg = load_web_config()
+    creds, _ = _get_authenticated_credentials(request, response, cfg)
+    service = _build_drive_service(creds)
+    excluded_set = _parse_excluded_folders(payload.excluded_folders)
+
+    if cfg.scope_mode == "public":
+        if not payload.selected_ids:
+            raise HTTPException(
+                status_code=400,
+                detail="Select at least one file or folder using Google Picker first.",
+            )
+        scan = od.scan_selected_drive_items(service, payload.selected_ids, excluded_set)
+    else:
+        scan = od.scan_my_drive(service, excluded_set)
+
+    flattened_count, trashed_count = od.flatten_to_root(service, scan, dry_run=True)
+
+    serialized_files: list[dict[str, Any]] = []
+    for item in scan.files:
+        needs_snippet = bool(
+            item.mime_type in od.EXPORTABLE_GOOGLE_MIMES or od._is_readable_text_file(item)
+        )
+        serialized_files.append(
+            {
+                "file_id": item.file_id,
+                "original_name": item.original_name,
+                "mime_type": item.mime_type,
+                "parent_ids": item.parent_ids,
+                "original_folder_hint": item.original_folder_hint,
+                "is_in_root": item.is_in_root,
+                "created_time": item.created_time,
+                "modified_time": item.modified_time,
+                "created_date": od._format_created_date(item),
+                "size_bytes": item.size_bytes,
+                "can_move": item.can_move,
+                "can_rename": item.can_rename,
+                "flattened_root_name": item.flattened_root_name,
+                "needs_snippet": needs_snippet,
+            }
+        )
+
+    serialized_folders = [
+        {
+            "folder_id": folder.folder_id,
+            "name": folder.name,
+            "parent_ids": folder.parent_ids,
+            "folder_path": folder.folder_path,
+            "depth": folder.depth,
+            "can_trash": folder.can_trash,
+        }
+        for folder in scan.folders
+    ]
+
+    return {
+        "root_id": scan.root_id,
+        "root_existing_names": sorted(scan.root_existing_names),
+        "folders": serialized_folders,
+        "files": serialized_files,
+        "flattened_preview_count": flattened_count,
+        "trashed_folder_preview_count": trashed_count,
+    }
+
+
+@app.post("/api/drive/snippets")
+def api_drive_snippets(
+    payload: SnippetsRequestPayload,
+    request: Request,
+    response: Response,
+) -> dict[str, dict[str, str]]:
+    """Extract up to 500 chars/bytes per readable file transiently for browser LLM use."""
+    cfg = load_web_config()
+    creds, _ = _get_authenticated_credentials(request, response, cfg)
+    service = _build_drive_service(creds)
+
+    snippets: dict[str, str] = {}
+    for entry in payload.items:
+        item = od.DriveFileItem(
+            file_id=entry.file_id,
+            original_name=entry.original_name,
+            mime_type=entry.mime_type,
+            parent_ids=[],
+            original_folder_hint="",
+            is_in_root=True,
+            created_time="",
+            modified_time="",
+            size_bytes=entry.size_bytes,
+        )
+        snippets[entry.file_id] = od.extract_content_snippet(service, item)
+
+    return {"snippets": snippets}
+
+
+@app.post("/api/drive/plan")
+def api_drive_plan(
+    payload: PlanRequestPayload,
+    request: Request,
+    response: Response,
+) -> dict[str, Any]:
+    """Apply canonical Archive, >=2 subfolder, and filename rules to client LLM output."""
+    cfg = load_web_config()
+    _get_authenticated_credentials(request, response, cfg)
+
+    items = [
+        od.DriveFileItem(
+            file_id=f.file_id,
+            original_name=f.original_name,
+            mime_type=f.mime_type,
+            parent_ids=f.parent_ids,
+            original_folder_hint=f.original_folder_hint,
+            is_in_root=f.is_in_root,
+            created_time=f.created_time,
+            modified_time=f.modified_time,
+            size_bytes=f.size_bytes,
+            can_move=f.can_move,
+            can_rename=f.can_rename,
+            flattened_root_name=f.flattened_root_name or f.original_name,
+        )
+        for f in payload.files
+    ]
+    decision_by_idx = {d.index: d for d in payload.decisions}
+    raw_decisions: list[od.RawClassification] = []
+    for idx, item in enumerate(items):
+        decision = decision_by_idx.get(idx)
+        if decision is None:
+            raw_decisions.append(
+                od.RawClassification(
+                    index=idx,
+                    main_folder="Needs Review",
+                    subfolder="",
+                    clean_filename=item.original_name,
+                )
+            )
+        else:
+            raw_decisions.append(
+                od.RawClassification(
+                    index=idx,
+                    main_folder=decision.main_folder,
+                    subfolder=decision.subfolder,
+                    clean_filename=decision.clean_filename,
+                )
+            )
+
+    plans = od.finalize_organization_plan(items, raw_decisions, dry_run=True)
+
+    result_items: list[dict[str, Any]] = []
+    renamed_count = 0
+    for item, plan in zip(items, plans, strict=True):
+        if plan.renamed:
+            renamed_count += 1
+        result_items.append(
+            {
+                "file_id": plan.file_id,
+                "original_filename": plan.original_filename,
+                "original_folder_path": plan.original_folder_path,
+                "flattened_root_filename": plan.flattened_root_filename,
+                "proposed_main_folder": plan.proposed_main_folder,
+                "proposed_subfolder": plan.proposed_subfolder,
+                "proposed_full_folder_path": plan.proposed_full_folder_path,
+                "proposed_filename": plan.proposed_filename,
+                "renamed": plan.renamed,
+                "mime_type": plan.mime_type,
+                "created_date": plan.created_date,
+                "size_bytes": plan.size_bytes,
+                "status": plan.status,
+                "can_move": plan.can_move,
+                "can_rename": plan.can_rename,
+                "parent_ids": item.parent_ids,
+                "is_in_root": item.is_in_root,
+            }
+        )
+
+    return {
+        "total": len(result_items),
+        "renamed_count": renamed_count,
+        "items": result_items,
+    }
+
+
+def _validate_selected_plan(item: SelectedPlanPayload) -> tuple[str, str, str]:
+    """Validate and normalize user-selected destination folder and filename."""
+    main_folder = item.proposed_main_folder.strip()
+    if main_folder not in od.ALLOWED_TOP_FOLDERS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid destination folder '{main_folder}'.",
+        )
+
+    subfolder = item.proposed_subfolder.strip()
+    if main_folder == "Archive":
+        if subfolder and not YEAR_SUBFOLDER_RE.match(subfolder):
+            subfolder = od.format_clean_title_case(subfolder)
+    else:
+        subfolder = od.format_clean_title_case(subfolder)
+
+    filename = item.proposed_filename.strip()
+    if not filename or "/" in filename or "\\" in filename:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid proposed filename for file '{item.original_filename}'.",
+        )
+
+    return main_folder, subfolder, filename
+
+
+@app.post("/api/drive/apply")
+def api_drive_apply(
+    payload: ApplyRequestPayload,
+    request: Request,
+    response: Response,
+) -> dict[str, Any]:
+    """Apply checked Dry Run items directly to the user's Google Drive."""
+    cfg = load_web_config()
+    creds, _ = _get_authenticated_credentials(request, response, cfg)
+
+    if not payload.confirmed:
+        raise HTTPException(
+            status_code=400,
+            detail="Live changes require explicit confirmation before running.",
+        )
+    if not payload.selected_items:
+        raise HTTPException(
+            status_code=400,
+            detail="Select at least one file in the Dry Run Preview table before applying.",
+        )
+
+    service = _build_drive_service(creds)
+
+    drive_items: list[od.DriveFileItem] = []
+    plans: list[od.PlannedFileAction] = []
+    for entry in payload.selected_items:
+        main_folder, subfolder, filename = _validate_selected_plan(entry)
+        full_path = f"{main_folder} / {subfolder}" if subfolder else main_folder
+        drive_items.append(
+            od.DriveFileItem(
+                file_id=entry.file_id,
+                original_name=entry.original_filename,
+                mime_type=entry.mime_type,
+                parent_ids=list(entry.parent_ids),
+                original_folder_hint=(
+                    "" if entry.original_folder_path == "(Root)" else entry.original_folder_path
+                ),
+                is_in_root=entry.is_in_root,
+                created_time="",
+                modified_time="",
+                size_bytes=entry.size_bytes,
+                can_move=entry.can_move,
+                can_rename=entry.can_rename,
+                flattened_root_name=entry.flattened_root_filename or entry.original_filename,
+            )
+        )
+        plans.append(
+            od.PlannedFileAction(
+                file_id=entry.file_id,
+                original_filename=entry.original_filename,
+                original_folder_path=entry.original_folder_path,
+                flattened_root_filename=entry.flattened_root_filename or entry.original_filename,
+                proposed_main_folder=main_folder,
+                proposed_subfolder=subfolder,
+                proposed_full_folder_path=full_path,
+                proposed_filename=filename,
+                renamed=(filename != entry.original_filename),
+                mime_type=entry.mime_type,
+                created_date=entry.created_date,
+                size_bytes=entry.size_bytes,
+                status="PENDING_MOVE",
+                can_move=entry.can_move,
+                can_rename=entry.can_rename,
+            )
+        )
+
+    scan = od.ScanResult(
+        root_id=payload.root_id or "root",
+        root_existing_names={name.casefold() for name in payload.root_existing_names},
+        folders=[
+            od.DriveFolderNode(
+                folder_id=folder.folder_id,
+                name=folder.name,
+                parent_ids=list(folder.parent_ids),
+                folder_path=folder.folder_path,
+                depth=folder.depth,
+                can_trash=folder.can_trash,
+            )
+            for folder in payload.folders
+        ],
+        files=drive_items,
+    )
+
+    flattened_count, trashed_count = od.flatten_to_root(service, scan, dry_run=False)
+    for drive_item, plan in zip(drive_items, plans, strict=True):
+        plan.flattened_root_filename = drive_item.flattened_root_name or plan.original_filename
+
+    applied_count = od.apply_phase2_organization(service, scan.root_id, plans)
+
+    return {
+        "applied_count": applied_count,
+        "flattened_count": flattened_count,
+        "trashed_folder_count": trashed_count,
+        "items": [
+            {
+                "file_id": plan.file_id,
+                "proposed_filename": plan.proposed_filename,
+                "proposed_full_folder_path": plan.proposed_full_folder_path,
+                "status": plan.status,
+            }
+            for plan in plans
+        ],
+    }
+
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    """Create CLI argument parser for the local web UI launcher."""
+    """Create CLI argument parser for running the FastAPI server locally."""
     parser = argparse.ArgumentParser(
-        description="Launch the local Google Drive Organizer web interface in Google Chrome."
+        description="Run the multi-user Google Drive Organizer FastAPI web application."
     )
     parser.add_argument(
         "--host",
@@ -434,34 +1014,26 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--port",
         type=int,
         default=8000,
-        help="Port to bind the local web server (default: 8000).",
+        help="Port to bind the web server (default: 8000).",
     )
     parser.add_argument(
-        "--no-browser",
+        "--reload",
         action="store_true",
-        help="Start the server without automatically opening Google Chrome.",
+        help="Enable auto-reload for local development.",
     )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Start the local Flask server and open Google Chrome."""
+    """Start the FastAPI web server via Uvicorn."""
     args = build_arg_parser().parse_args(argv)
-    url = f"http://{args.host}:{args.port}"
-
-    should_open = (
-        not args.no_browser
-        and os.getenv("OPEN_BROWSER", "true").strip().lower() not in {"0", "false", "no"}
+    uvicorn.run(
+        "app:app" if args.reload else app,
+        host=args.host,
+        port=args.port,
+        reload=args.reload,
+        proxy_headers=True,
     )
-    if should_open:
-        threading.Thread(
-            target=_launch_browser_when_ready,
-            args=(args.host, args.port, url),
-            daemon=True,
-        ).start()
-
-    print(f"Google Drive Organizer Web UI running at {url}")
-    app.run(host=args.host, port=args.port, debug=False, use_reloader=False, threaded=True)
     return 0
 
 
