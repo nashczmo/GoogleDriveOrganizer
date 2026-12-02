@@ -28,13 +28,15 @@
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
-  <main class="container">
-    <header class="header">
-      <svg class="drive-logo" viewBox="0 0 87.3 78" xmlns="http://www.w3.org/2000/svg" aria-label="Google Drive logo">
+  <a class="skip-link" href="#mainStage">Skip to workspace</a>
+
+  <header class="topbar">
+    <a class="topbar-brand" href="/" aria-label="Google Drive Organizer">
+      <svg class="drive-logo" viewBox="0 0 87.3 78" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
         <path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/>
         <path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z" fill="#00ac47"/>
         <path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#ea4335"/>
@@ -42,171 +44,219 @@
         <path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc"/>
         <path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00"/>
       </svg>
-      <h1>Google Drive Organizer</h1>
-      <p class="subtitle">Flatten, classify in your browser with your own AI, and sort into clean Title Case folders.</p>
-    </header>
+      <span class="brand-name">Drive Organizer</span>
+    </a>
 
-    <div id="authErrorBanner" class="alert-banner hidden" role="alert"></div>
+    <div class="topbar-right">
+      <span id="authBadge" class="badge">Checking...</span>
+      <div id="signedOutPanel" class="topbar-auth">
+        <a id="signInBtn" class="btn btn-primary btn-sm" href="/auth/login">Sign in with Google</a>
+      </div>
+      <div id="signedInPanel" class="topbar-auth hidden">
+        <button id="signOutBtn" class="btn-ghost" type="button">Sign out</button>
+      </div>
+    </div>
+  </header>
 
-    <section class="card" aria-label="Google Drive Connection">
-      <div class="card-head">
-        <h2 class="card-title">1. Google Drive Account</h2>
-        <div class="row-wrap">
-          <span id="scopeModeBadge" class="badge">Checking scope mode...</span>
-          <span id="authBadge" class="badge">Checking sign-in...</span>
+  <div class="workspace">
+    <aside class="config-rail" aria-label="Configuration">
+      <section class="rail-section" aria-label="Drive Scope">
+        <div class="rail-head">
+          <h2 class="rail-title">Drive Scope</h2>
+          <span id="scopeModeBadge" class="badge">Checking...</span>
         </div>
-      </div>
 
-      <div id="signedOutPanel" class="row-wrap">
-        <a id="signInBtn" class="btn btn-primary" href="/auth/login">Sign in with Google</a>
-        <span id="oauthSetupHint" class="helper-note hidden">
-          Server OAuth is not configured yet. Set <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> in <code>.env</code>.
-        </span>
-      </div>
+        <div id="oauthSetupHint" class="setup-hint hidden">
+          Set <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> in <code>.env</code>.
+        </div>
 
-      <div id="signedInPanel" class="hidden">
-        <div class="grid-2">
-          <div class="field">
-            <label for="excludedFoldersInput">Excluded Folders (comma-separated)</label>
-            <input id="excludedFoldersInput" class="input" type="text" value="Colab Notebooks">
-          </div>
-          <div id="pickerGroup" class="field hidden">
-            <label>Selected Drive Items (Public Scope)</label>
-            <div class="row-wrap">
-              <button id="openPickerBtn" class="btn btn-secondary" type="button">Choose Files or Folders</button>
-              <span id="pickerSummary" class="helper-note" style="margin:0;">No items selected</span>
-              <button id="clearPickerBtn" class="btn-link hidden" type="button">Clear</button>
-            </div>
+        <div id="pickerGroup" class="field hidden">
+          <label>Selected Items</label>
+          <div class="picker-row">
+            <button id="openPickerBtn" class="btn btn-secondary btn-sm" type="button">Choose Files or Folders</button>
+            <span id="pickerSummary" class="rail-meta">No items selected</span>
+            <button id="clearPickerBtn" class="btn-link hidden" type="button">Clear</button>
           </div>
         </div>
-        <div class="row-wrap" style="margin-top: 14px; justify-content: space-between;">
-          <span class="helper-note" style="margin:0;">
-            OAuth tokens stay in an encrypted <code>HttpOnly</code> session cookie and are never stored in a database.
-          </span>
-          <button id="signOutBtn" class="btn-link" type="button">Sign out</button>
-        </div>
-      </div>
-    </section>
+      </section>
 
-    <section class="card" aria-label="Client-Side AI Engine">
-      <div class="card-head">
-        <h2 class="card-title">2. Client-Side AI Engine (Browser-Only)</h2>
-        <button id="clearKeysBtn" class="btn-link" type="button">Clear saved keys</button>
-      </div>
+      <hr class="rail-divider">
 
-      <div class="segmented" role="tablist" aria-label="LLM Provider">
-        <button class="seg-btn active" type="button" data-provider="gemini" role="tab" aria-selected="true">Google Gemini (BYOK)</button>
-        <button class="seg-btn" type="button" data-provider="openrouter" role="tab" aria-selected="false">OpenRouter (BYOK)</button>
-        <button class="seg-btn" type="button" data-provider="ollama" role="tab" aria-selected="false">Local Ollama</button>
-      </div>
-
-      <div id="panelGemini" class="grid-2">
+      <section class="rail-section" aria-label="Exclusions">
         <div class="field">
-          <label for="geminiApiKeyInput">Gemini API Key (saved only in browser localStorage)</label>
-          <input id="geminiApiKeyInput" class="input" type="password" placeholder="Paste your Google AI Studio API key" autocomplete="off">
+          <label for="excludedFoldersInput">Excluded Folders</label>
+          <input
+            id="excludedFoldersInput"
+            class="input mono-input"
+            type="text"
+            value="Colab Notebooks"
+            placeholder="Colab Notebooks, Backups"
+            spellcheck="false"
+          >
         </div>
-        <div class="field">
-          <label for="geminiModelSelect">Gemini Model</label>
-          <select id="geminiModelSelect" class="select">
-            <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
-            <option value="gemini-3.8-flash">gemini-3.8-flash</option>
-          </select>
-        </div>
-      </div>
+      </section>
 
-      <div id="panelOpenRouter" class="grid-2 hidden">
-        <div class="field">
-          <label for="openrouterApiKeyInput">OpenRouter API Key (saved only in browser localStorage)</label>
-          <input id="openrouterApiKeyInput" class="input" type="password" placeholder="Paste your OpenRouter API key" autocomplete="off">
-        </div>
-        <div class="field">
-          <label for="openrouterModelInput">OpenRouter Model</label>
-          <input id="openrouterModelInput" class="input" type="text" value="openai/gpt-4o-mini" placeholder="openai/gpt-4o-mini">
-        </div>
-      </div>
+      <hr class="rail-divider">
 
-      <div id="panelOllama" class="hidden">
-        <div class="grid-2">
+      <section class="rail-section" aria-label="AI Provider">
+        <div class="rail-head">
+          <h2 class="rail-title">AI Provider</h2>
+          <button id="clearKeysBtn" class="btn-link" type="button">Clear keys</button>
+        </div>
+
+        <div class="segmented" role="tablist" aria-label="LLM Provider">
+          <button class="seg-btn active" type="button" data-provider="gemini" role="tab" aria-selected="true">Gemini</button>
+          <button class="seg-btn" type="button" data-provider="openrouter" role="tab" aria-selected="false">OpenRouter</button>
+          <button class="seg-btn" type="button" data-provider="ollama" role="tab" aria-selected="false">Ollama</button>
+        </div>
+
+        <div id="panelGemini">
           <div class="field">
-            <label for="ollamaUrlInput">Ollama Endpoint</label>
-            <div class="row-wrap" style="flex-wrap: nowrap;">
-              <input id="ollamaUrlInput" class="input" type="url" value="http://localhost:11434" placeholder="http://localhost:11434">
-              <button id="testOllamaBtn" class="btn btn-secondary" type="button" style="white-space: nowrap;">Test Connection</button>
-            </div>
+            <label for="geminiApiKeyInput">API Key</label>
+            <input
+              id="geminiApiKeyInput"
+              class="input mono-input"
+              type="password"
+              placeholder="AIza..."
+              autocomplete="off"
+            >
           </div>
           <div class="field">
-            <label for="ollamaModelSelect">Installed Ollama Model</label>
-            <select id="ollamaModelSelect" class="select">
-              <option value="qwen2.5:3b">qwen2.5:3b (click Test Connection to load)</option>
+            <label for="geminiModelSelect">Model</label>
+            <select id="geminiModelSelect" class="select mono-input">
+              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+              <option value="gemini-3.8-flash">gemini-3.8-flash</option>
             </select>
           </div>
         </div>
-        <div class="row-wrap" style="margin-top: 10px; justify-content: space-between;">
-          <span id="ollamaStatusText" class="helper-note" style="margin:0;">Requests run directly from your browser to local Ollama.</span>
-          <button id="toggleOllamaTipBtn" class="btn-link" type="button">CORS &amp; Chrome access help</button>
-        </div>
-        <div id="ollamaCorsTip" class="tip-box hidden">
-          <div>1. Set <code>OLLAMA_ORIGINS="*"</code> (or this site's origin) and restart Ollama so browser requests are allowed.</div>
-          <div>2. In Google Chrome, click <strong>Allow</strong> on the Local Network Access prompt (or enable Local network access in Site Settings).</div>
-        </div>
-      </div>
-    </section>
 
-    <section class="card" aria-label="Organization Run and Progress">
-      <div class="actions-bar">
-        <button id="dryRunBtn" class="btn btn-primary" type="button">Run Dry Run Preview</button>
-        <button id="applyLiveBtn" class="btn btn-secondary" type="button" disabled>Apply Live Changes</button>
-        <button id="downloadCsvBtn" class="btn btn-secondary hidden" type="button">Download CSV</button>
+        <div id="panelOpenRouter" class="hidden">
+          <div class="field">
+            <label for="openrouterApiKeyInput">API Key</label>
+            <input
+              id="openrouterApiKeyInput"
+              class="input mono-input"
+              type="password"
+              placeholder="sk-or-..."
+              autocomplete="off"
+            >
+          </div>
+          <div class="field">
+            <label for="openrouterModelInput">Model ID</label>
+            <input
+              id="openrouterModelInput"
+              class="input mono-input"
+              type="text"
+              value="openai/gpt-4o-mini"
+              placeholder="openai/gpt-4o-mini"
+              spellcheck="false"
+            >
+          </div>
+        </div>
+
+        <div id="panelOllama" class="hidden">
+          <div class="field">
+            <label for="ollamaUrlInput">Endpoint</label>
+            <div class="input-row">
+              <input
+                id="ollamaUrlInput"
+                class="input mono-input"
+                type="url"
+                value="http://localhost:11434"
+                placeholder="http://localhost:11434"
+                spellcheck="false"
+              >
+              <button id="testOllamaBtn" class="btn btn-secondary btn-sm" type="button">Test Connection</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="ollamaModelSelect">Model</label>
+            <select id="ollamaModelSelect" class="select mono-input">
+              <option value="qwen2.5:3b">qwen2.5:3b</option>
+            </select>
+          </div>
+          <div class="rail-status-row">
+            <span id="ollamaStatusText" class="rail-status-text">Direct browser request</span>
+            <button id="toggleOllamaTipBtn" class="btn-link" type="button">CORS help</button>
+          </div>
+          <div id="ollamaCorsTip" class="tip-box hidden">
+            <div>1. Set <code>OLLAMA_ORIGINS="*"</code> and restart Ollama.</div>
+            <div>2. Allow Chrome's Local Network Access prompt.</div>
+          </div>
+        </div>
+      </section>
+
+      <footer class="rail-footer">
+        <div class="rail-footer-links">
+          <a href="/privacy">Privacy</a>
+          <a href="/terms">Terms</a>
+        </div>
+        <span class="rail-footer-tag">BYOK · Zero-DB</span>
+      </footer>
+    </aside>
+
+    <main id="mainStage" class="main-stage">
+      <div id="authErrorBanner" class="alert-banner hidden" role="alert"></div>
+
+      <div class="stage-header">
+        <div class="stage-heading">
+          <h1 class="stage-title">Proposed File Moves</h1>
+          <span id="planMeta" class="plan-meta">0 selected · awaiting scan</span>
+        </div>
+        <div class="stage-actions">
+          <button id="downloadCsvBtn" class="btn btn-secondary hidden" type="button">Export CSV</button>
+          <button id="dryRunBtn" class="btn btn-primary" type="button" title="Run Dry Run Preview">Run Dry Run</button>
+          <button id="applyLiveBtn" class="btn btn-apply" type="button" title="Apply Live Changes" disabled>Apply Changes</button>
+        </div>
       </div>
 
-      <div class="progress-header">
-        <div class="phase-group">
-          <span id="phasePill" class="phase-pill">Idle</span>
-          <span id="progressMessage" class="progress-message">Sign in with Google and configure your browser AI provider to start a Dry Run.</span>
+      <section class="status-strip" aria-label="Execution Status">
+        <div class="status-bar">
+          <div class="phase-group">
+            <span id="phasePill" class="phase-pill">IDLE</span>
+            <span id="progressMessage" class="progress-message">Sign in and run a dry run to inspect proposed moves.</span>
+          </div>
+          <span id="progressPct" class="progress-pct">0%</span>
         </div>
-        <span id="progressPct" class="progress-pct">0%</span>
-      </div>
-      <div class="progress-track">
-        <div id="progressFill" class="progress-fill"></div>
-      </div>
-      <div id="logFeed" class="log-feed">
-        <div class="log-line">Waiting to start. A Dry Run Preview is required before applying any live Drive changes.</div>
-      </div>
-    </section>
+        <div class="progress-track">
+          <div id="progressFill" class="progress-fill"></div>
+        </div>
+        <div id="logFeed" class="log-feed">
+          <div class="log-line">Waiting for dry run. No Drive files are modified until Apply Changes is confirmed.</div>
+        </div>
+      </section>
 
-    <section class="card" aria-label="Dry Run Preview Table">
-      <div class="table-toolbar">
-        <div>
-          <h2 class="card-title">Dry Run Preview</h2>
-          <span id="planMeta" class="helper-note" style="margin:0;">No preview generated yet</span>
+      <section class="table-panel" aria-label="Dry Run Preview Table">
+        <div class="table-toolbar">
+          <div class="table-controls">
+            <div class="search-wrap">
+              <input
+                id="searchInput"
+                class="search-input"
+                type="search"
+                placeholder="Filter by file or folder..."
+                aria-label="Search preview table"
+              >
+              <kbd class="kbd-hint" aria-hidden="true">/</kbd>
+            </div>
+            <select id="folderFilterSelect" class="filter-select" aria-label="Filter by folder">
+              <option value="">All Folders</option>
+              <option value="__renamed__">Renamed Only</option>
+            </select>
+            <span class="toolbar-hint">Click row · Shift+click range · &uarr;&darr; navigate</span>
+          </div>
         </div>
-        <div class="table-controls">
-          <select id="folderFilterSelect" class="filter-select" aria-label="Filter by folder">
-            <option value="">All Folders</option>
-            <option value="__renamed__">Renamed Only</option>
-          </select>
-          <input
-            id="searchInput"
-            class="search-input"
-            type="search"
-            placeholder="Search original name, new name, or folder..."
-            aria-label="Search preview table"
-          >
+        <div id="tableContainer" class="table-wrap">
+          <div class="empty-state">
+            <p class="empty-title">No scan results yet</p>
+            <p class="empty-desc">
+              Configure your Drive scope and AI provider in the left rail, then select Run Dry Run to review renames and destination paths.
+            </p>
+          </div>
         </div>
-      </div>
-      <div id="tableContainer" class="table-wrap">
-        <div class="empty-state">
-          Run a <strong>Dry Run Preview</strong> first to inspect proposed folders, file renames, and checkboxes before touching Google Drive.
-        </div>
-      </div>
-    </section>
-
-    <footer class="footer">
-      <a href="/privacy">Privacy Policy</a>
-      <span aria-hidden="true">&middot;</span>
-      <a href="/terms">Terms of Service</a>
-    </footer>
-  </main>
+      </section>
+    </main>
+  </div>
 
   <div id="confirmModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
     <div class="modal">

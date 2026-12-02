@@ -118,6 +118,7 @@ const state = {
   scanResult: null,
   planItems: [],
   selectedFileIds: new Set(),
+  lastClickedIndex: null,
   isBusy: false,
   logs: [],
   pickerApiPromise: null,
@@ -268,24 +269,25 @@ async function fetchRuntimeConfig() {
     }
 
     if (cfg.scope_mode === "public") {
-      setBadge(els.scopeModeBadge, "ready", "Public Mode · Google Picker");
+      setBadge(els.scopeModeBadge, "ready", "Public · Picker");
     } else {
-      setBadge(els.scopeModeBadge, "warn", "Testing Mode · Full My Drive");
+      setBadge(els.scopeModeBadge, "warn", "Testing · Full Drive");
     }
 
     if (cfg.authenticated) {
-      const label = cfg.user_email ? `Connected · ${cfg.user_email}` : "Connected to Google Drive";
+      const label = cfg.user_email || "Connected";
       setBadge(els.authBadge, "ready", label);
       els.signedOutPanel.classList.add("hidden");
       els.signedInPanel.classList.remove("hidden");
       els.pickerGroup.classList.toggle("hidden", !cfg.picker_enabled);
       els.progressMessage.textContent = cfg.picker_enabled
-        ? "Choose files or folders with Google Picker, then click Run Dry Run Preview."
-        : "Ready. Click Run Dry Run Preview to scan and classify safely.";
+        ? "Select files via Google Picker, then run a dry run."
+        : "Authenticated. Run Dry Run to scan and classify files.";
     } else {
       setBadge(els.authBadge, cfg.oauth_configured ? "warn" : "error", "Not signed in");
       els.signedOutPanel.classList.remove("hidden");
       els.signedInPanel.classList.add("hidden");
+      els.pickerGroup.classList.add("hidden");
       els.oauthSetupHint.classList.toggle("hidden", cfg.oauth_configured);
       els.signInBtn.classList.toggle("hidden", !cfg.oauth_configured);
     }
@@ -707,11 +709,75 @@ function getFilteredPlanItems() {
   });
 }
 
+function renderFilenameDiff(origName, newName) {
+  const orig = String(origName ?? "");
+  const next = String(newName ?? "");
+  if (orig === next) {
+    return {
+      origHtml: escapeHtml(orig),
+      newHtml: `<span class="diff-unchanged">${escapeHtml(next)}</span>`,
+      changed: false,
+    };
+  }
+
+  let prefixLen = 0;
+  const minLen = Math.min(orig.length, next.length);
+  while (prefixLen < minLen && orig[prefixLen] === next[prefixLen]) {
+    prefixLen++;
+  }
+
+  let suffixLen = 0;
+  while (
+    suffixLen < minLen - prefixLen &&
+    orig[orig.length - 1 - suffixLen] === next[next.length - 1 - suffixLen]
+  ) {
+    suffixLen++;
+  }
+
+  const origPrefix = orig.slice(0, prefixLen);
+  const origMid = orig.slice(prefixLen, orig.length - suffixLen);
+  const origSuffix = suffixLen > 0 ? orig.slice(orig.length - suffixLen) : "";
+
+  const newPrefix = next.slice(0, prefixLen);
+  const newMid = next.slice(prefixLen, next.length - suffixLen);
+  const newSuffix = suffixLen > 0 ? next.slice(next.length - suffixLen) : "";
+
+  const origHtml =
+    escapeHtml(origPrefix) +
+    (origMid ? `<span class="diff-del">${escapeHtml(origMid)}</span>` : "") +
+    escapeHtml(origSuffix);
+
+  const newHtml =
+    escapeHtml(newPrefix) +
+    (newMid ? `<span class="diff-add">${escapeHtml(newMid)}</span>` : "") +
+    escapeHtml(newSuffix);
+
+  return { origHtml, newHtml, changed: true };
+}
+
+function renderFolderPath(pathStr) {
+  const parts = String(pathStr ?? "")
+    .split("/")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) {
+    return `<span class="dest-path">${escapeHtml(pathStr)}</span>`;
+  }
+  const inner = parts
+    .map((part) => `<span>${escapeHtml(part)}</span>`)
+    .join('<span class="path-sep" aria-hidden="true">/</span>');
+  return `<span class="dest-path">${inner}</span>`;
+}
+
 function renderPlanTable() {
   if (state.planItems.length === 0) {
-    els.planMeta.textContent = "No preview generated yet";
+    state.lastClickedIndex = null;
+    els.planMeta.textContent = "0 selected · awaiting scan";
     els.tableContainer.innerHTML =
-      '<div class="empty-state">Run a <strong>Dry Run Preview</strong> first to inspect proposed folders, file renames, and checkboxes before touching Google Drive.</div>';
+      '<div class="empty-state">' +
+      '<p class="empty-title">No scan results yet</p>' +
+      '<p class="empty-desc">Configure your Drive scope and AI provider in the left rail, then select Run Dry Run to review renames and destination paths.</p>' +
+      "</div>";
     updateActionButtons();
     return;
   }
@@ -721,32 +787,38 @@ function renderPlanTable() {
   els.planMeta.textContent = `${checkedTotal} of ${state.planItems.length} selected · showing ${filtered.length}`;
 
   if (filtered.length === 0) {
-    els.tableContainer.innerHTML = '<div class="empty-state">No files match your search or folder filter.</div>';
+    els.tableContainer.innerHTML =
+      '<div class="empty-state">' +
+      '<p class="empty-title">No matching files</p>' +
+      '<p class="empty-desc">Adjust your search query or folder filter to view proposed file moves.</p>' +
+      "</div>";
     updateActionButtons();
     return;
   }
 
   const allFilteredChecked = filtered.every((item) => state.selectedFileIds.has(item.file_id));
   const rowsHtml = filtered
-    .map((item) => {
-      const checked = state.selectedFileIds.has(item.file_id) ? "checked" : "";
+    .map((item, idx) => {
+      const isChecked = state.selectedFileIds.has(item.file_id);
+      const checked = isChecked ? "checked" : "";
+      const diff = renderFilenameDiff(item.original_filename, item.proposed_filename);
       const origHint =
         item.original_folder_path && item.original_folder_path !== "(Root)"
-          ? `<span class="file-sub">From: ${escapeHtml(item.original_folder_path)}</span>`
+          ? `<span class="file-sub">from ${escapeHtml(item.original_folder_path)}</span>`
           : "";
-      const renamedTag = item.renamed ? '<span class="renamed-tag">Renamed</span>' : "";
       const statusNote =
-        item.status === "MOVED"
-          ? '<span class="renamed-tag" style="background:#e6f4ea;color:#137333;">Applied</span>'
-          : "";
+        item.status === "MOVED" ? '<span class="status-tag">Applied</span>' : "";
+      const rowClass = isChecked ? "" : ' class="is-unchecked"';
+      const arrowClass = diff.changed ? "col-arrow changed" : "col-arrow";
       return `
-        <tr>
+        <tr${rowClass} data-row-index="${idx}" data-file-id="${escapeHtml(item.file_id)}">
           <td class="col-check">
-            <input type="checkbox" class="row-check" data-file-id="${escapeHtml(item.file_id)}" ${checked} aria-label="Select ${escapeHtml(item.original_filename)}">
+            <input type="checkbox" class="row-check" data-row-index="${idx}" data-file-id="${escapeHtml(item.file_id)}" ${checked} aria-label="Select ${escapeHtml(item.original_filename)}">
           </td>
-          <td>${escapeHtml(item.original_filename)}${origHint}</td>
-          <td>${escapeHtml(item.proposed_filename)}${renamedTag}${statusNote}</td>
-          <td><span class="folder-pill">${escapeHtml(item.proposed_full_folder_path)}</span></td>
+          <td class="mono-cell">${diff.origHtml}${origHint}</td>
+          <td class="${arrowClass}" aria-hidden="true">&rarr;</td>
+          <td class="mono-cell">${diff.newHtml}${statusNote}</td>
+          <td>${renderFolderPath(item.proposed_full_folder_path)}</td>
         </tr>
       `;
     })
@@ -760,6 +832,7 @@ function renderPlanTable() {
             <input type="checkbox" id="selectAllCheckbox" ${allFilteredChecked ? "checked" : ""} aria-label="Select all visible files">
           </th>
           <th>Original Name</th>
+          <th class="col-arrow" aria-hidden="true"></th>
           <th>New Name</th>
           <th>Destination Folder</th>
         </tr>
@@ -767,6 +840,37 @@ function renderPlanTable() {
       <tbody>${rowsHtml}</tbody>
     </table>
   `;
+
+  const applySelectionRange = (idx, checked, shiftKey) => {
+    if (shiftKey && state.lastClickedIndex !== null) {
+      const start = Math.min(state.lastClickedIndex, idx);
+      const end = Math.max(state.lastClickedIndex, idx);
+      for (let i = start; i <= end; i++) {
+        const target = filtered[i];
+        if (!target) continue;
+        if (checked) {
+          state.selectedFileIds.add(target.file_id);
+        } else {
+          state.selectedFileIds.delete(target.file_id);
+        }
+      }
+    } else {
+      const target = filtered[idx];
+      if (target) {
+        if (checked) {
+          state.selectedFileIds.add(target.file_id);
+        } else {
+          state.selectedFileIds.delete(target.file_id);
+        }
+      }
+    }
+    state.lastClickedIndex = idx;
+    renderPlanTable();
+    const nextFocus = els.tableContainer.querySelector(`.row-check[data-row-index="${idx}"]`);
+    if (nextFocus) {
+      nextFocus.focus({ preventScroll: true });
+    }
+  };
 
   const selectAllEl = document.getElementById("selectAllCheckbox");
   if (selectAllEl) {
@@ -779,20 +883,51 @@ function renderPlanTable() {
         }
       });
       renderPlanTable();
+      const restored = document.getElementById("selectAllCheckbox");
+      if (restored) restored.focus({ preventScroll: true });
     });
   }
 
   els.tableContainer.querySelectorAll(".row-check").forEach((checkbox) => {
-    checkbox.addEventListener("change", () => {
-      const id = checkbox.dataset.fileId;
-      if (checkbox.checked) {
-        state.selectedFileIds.add(id);
-      } else {
-        state.selectedFileIds.delete(id);
-      }
-      renderPlanTable();
+    checkbox.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const idx = Number(checkbox.dataset.rowIndex);
+      applySelectionRange(idx, checkbox.checked, event.shiftKey);
     });
   });
+
+  els.tableContainer.querySelectorAll("tbody tr").forEach((row) => {
+    row.addEventListener("click", (event) => {
+      if (event.target.closest("input, a, button")) {
+        return;
+      }
+      const idx = Number(row.dataset.rowIndex);
+      const id = row.dataset.fileId;
+      const nextChecked = !state.selectedFileIds.has(id);
+      applySelectionRange(idx, nextChecked, event.shiftKey);
+    });
+  });
+
+  const tableEl = els.tableContainer.querySelector("table");
+  if (tableEl) {
+    tableEl.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
+        return;
+      }
+      const focusables = [
+        document.getElementById("selectAllCheckbox"),
+        ...Array.from(els.tableContainer.querySelectorAll(".row-check")),
+      ].filter(Boolean);
+      const currentIdx = focusables.indexOf(document.activeElement);
+      if (currentIdx === -1) return;
+      event.preventDefault();
+      const nextIdx =
+        event.key === "ArrowDown"
+          ? Math.min(focusables.length - 1, currentIdx + 1)
+          : Math.max(0, currentIdx - 1);
+      focusables[nextIdx].focus();
+    });
+  }
 
   updateActionButtons();
 }
@@ -1014,8 +1149,19 @@ function downloadPlanCsv() {
 }
 
 function bindEvents() {
-  els.providerTabs.forEach((btn) => {
+  els.providerTabs.forEach((btn, idx) => {
     btn.addEventListener("click", () => selectProvider(btn.dataset.provider));
+    btn.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      const nextIdx =
+        event.key === "ArrowRight"
+          ? (idx + 1) % els.providerTabs.length
+          : (idx - 1 + els.providerTabs.length) % els.providerTabs.length;
+      const nextBtn = els.providerTabs[nextIdx];
+      selectProvider(nextBtn.dataset.provider);
+      nextBtn.focus();
+    });
   });
 
   els.geminiApiKeyInput.addEventListener("input", () => {
@@ -1092,6 +1238,31 @@ function bindEvents() {
   els.confirmModal.addEventListener("click", (event) => {
     if (event.target === els.confirmModal) {
       els.confirmModal.classList.remove("open");
+    }
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      if (els.confirmModal.classList.contains("open")) {
+        els.confirmModal.classList.remove("open");
+        return;
+      }
+      if (document.activeElement === els.searchInput) {
+        els.searchInput.blur();
+      }
+      return;
+    }
+
+    if (
+      event.key === "/" &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)
+    ) {
+      event.preventDefault();
+      els.searchInput.focus();
+      els.searchInput.select();
     }
   });
 }

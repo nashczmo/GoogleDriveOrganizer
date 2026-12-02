@@ -13,13 +13,15 @@
   <meta property="og:url" content="{{ canonical_url }}">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
-  <main class="container">
-    <header class="header">
-      <svg class="drive-logo" viewBox="0 0 87.3 78" xmlns="http://www.w3.org/2000/svg" aria-label="Google Drive logo">
+  <a class="skip-link" href="#docMain">Skip to content</a>
+
+  <header class="topbar">
+    <a class="topbar-brand" href="/" aria-label="Google Drive Organizer">
+      <svg class="drive-logo" viewBox="0 0 87.3 78" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
         <path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/>
         <path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z" fill="#00ac47"/>
         <path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#ea4335"/>
@@ -27,50 +29,78 @@
         <path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc"/>
         <path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00"/>
       </svg>
+      <span class="brand-name">Drive Organizer</span>
+    </a>
+
+    <nav class="topbar-nav" aria-label="Documentation navigation">
+      <a class="topbar-link" href="/">Workspace</a>
+      <a class="topbar-link" href="/privacy" aria-current="page">Privacy</a>
+      <a class="topbar-link" href="/terms">Terms</a>
+    </nav>
+  </header>
+
+  <main id="docMain" class="doc-shell">
+    <a class="doc-back" href="/">&larr; Back to Workspace</a>
+
+    <header class="doc-header">
       <h1>Privacy Policy</h1>
-      <p class="subtitle">How Google Drive Organizer handles your data transiently with zero server storage.</p>
+      <p class="doc-meta">Architecture: Stateless · Zero server database · Client-side BYOK</p>
     </header>
 
-    <article class="legal-card">
-      <p><a href="/">&larr; Back to Google Drive Organizer</a></p>
+    <hr class="doc-divider">
 
-      <h2>1. Zero Server Database</h2>
+    <section class="doc-section">
+      <h2>Zero Server Database</h2>
       <p>
         Google Drive Organizer is a stateless web application. We do not operate a database and we
         do not permanently store your Google Drive files, file names, content snippets, OAuth tokens,
         or AI API keys on our servers.
       </p>
+    </section>
 
-      <h2>2. User AI API Keys (100% Client-Side)</h2>
+    <hr class="doc-divider">
+
+    <section class="doc-section">
+      <h2>User AI API Keys</h2>
       <p>
         Any Google Gemini or OpenRouter API keys you enter are saved exclusively in your browser's
         <code>localStorage</code> and are sent directly from your browser to your chosen AI provider
-        (or your local Ollama instance). Your API keys are never transmitted to or stored by this
+        or your local Ollama instance. Your API keys are never transmitted to or stored by this
         application's backend server.
       </p>
+    </section>
 
-      <h2>3. Google OAuth Tokens &amp; Session Cookies</h2>
+    <hr class="doc-divider">
+
+    <section class="doc-section">
+      <h2>Google OAuth Tokens &amp; Session Cookies</h2>
       <p>
         When you sign in with Google, your OAuth 2.0 access and refresh tokens are encrypted and
         stored solely inside an <code>HttpOnly</code>, signed session cookie on your own device.
         Clicking <strong>Sign out</strong> immediately clears the session cookie.
       </p>
+    </section>
 
-      <h2>4. Transient File Processing &amp; Google API Limited Use</h2>
+    <hr class="doc-divider">
+
+    <section class="doc-section">
+      <h2>Transient File Processing &amp; Google API Limited Use</h2>
       <p>
-        During a Dry Run Preview, file metadata and up to 500-character content snippets are read
+        During a Dry Run preview, file metadata and up to 500-character content snippets are read
         transiently in memory to generate your organization plan in your browser and are immediately
         discarded after the HTTP response completes. Google Drive Organizer's use and transfer of
         information received from Google APIs adheres to the
         <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener noreferrer">Google API Services User Data Policy</a>,
         including the Limited Use requirements.
       </p>
-    </article>
+    </section>
 
-    <footer class="footer">
-      <a href="/">Home</a>
-      <span aria-hidden="true">&middot;</span>
-      <a href="/terms">Terms of Service</a>
+    <footer class="doc-footer">
+      <div class="doc-footer-links">
+        <a href="/">Workspace</a>
+        <a href="/terms">Terms of Service</a>
+      </div>
+      <span class="rail-footer-tag">Google Drive Organizer</span>
     </footer>
   </main>
 </body>
