@@ -102,6 +102,19 @@ class TestWebPagesAndConfig(unittest.TestCase):
                 self.assertEqual(favicon.status_code, 200)
                 self.assertIn("image/svg+xml", favicon.headers["content-type"])
 
+                index_redir = client.get("/index.html", follow_redirects=False)
+                self.assertEqual(index_redir.status_code, 307)
+                self.assertEqual(index_redir.headers["location"], "/")
+                index_followed = client.get("/index.html")
+                self.assertEqual(index_followed.status_code, 200)
+                self.assertIn("Google Drive Organizer", index_followed.text)
+                self.assertNotIn('{"detail":"Not Found"}', index_followed.text)
+
+                css_res = client.get("/static/styles.css")
+                self.assertEqual(css_res.status_code, 200)
+                js_res = client.get("/static/app.js")
+                self.assertEqual(js_res.status_code, 200)
+
                 privacy = client.get("/privacy")
                 self.assertEqual(privacy.status_code, 200)
                 self.assertIn("transiently", privacy.text)
@@ -181,9 +194,10 @@ class TestWebPagesAndConfig(unittest.TestCase):
     def test_vercel_json_routes_to_fastapi_app(self) -> None:
         vercel_path = Path(__file__).resolve().parent.parent / "vercel.json"
         data = json.loads(vercel_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["framework"], "fastapi")
         self.assertEqual(data["functions"]["app.py"]["maxDuration"], 60)
-        self.assertEqual(data["rewrites"][0]["source"], "/((?!static/).*)")
-        self.assertEqual(data["rewrites"][0]["destination"], "app.py")
+        self.assertNotIn("rewrites", data)
+        self.assertNotIn("builds", data)
         header_map = {h["key"]: h["value"] for h in data["headers"][0]["headers"]}
         self.assertEqual(header_map["X-Content-Type-Options"], "nosniff")
         self.assertEqual(header_map["Referrer-Policy"], "strict-origin-when-cross-origin")

@@ -1,16 +1,11 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "fastapi",
   "functions": {
     "app.py": {
       "maxDuration": 60
     }
   },
-  "rewrites": [
-    {
-      "source": "/((?!static/).*)",
-      "destination": "app.py"
-    }
-  ],
   "headers": [
     {
       "source": "/(.*)",

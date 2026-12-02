@@ -460,6 +460,12 @@ def index(request: Request) -> HTMLResponse:
     )
 
 
+@app.get("/index.html", include_in_schema=False)
+def index_html_redirect() -> RedirectResponse:
+    """Redirect direct /index.html requests to the canonical root URL."""
+    return RedirectResponse(url="/", status_code=307)
+
+
 @app.get("/privacy", response_class=HTMLResponse)
 def privacy_policy(request: Request) -> HTMLResponse:
     """Serve the static Privacy Policy page."""
