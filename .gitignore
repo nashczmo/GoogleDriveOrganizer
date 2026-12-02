@@ -18,6 +18,7 @@ client_secret*.json
 token.json
 drive_cleanup_plan.csv
 drive_cleanup_executed.csv
+*.csv
 
 # Local Agent & IDE Metadata
 .agent/

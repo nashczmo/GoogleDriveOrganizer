@@ -13,6 +13,7 @@ client_secret*.json
 token.json
 *.csv
 tests/
+requirements-dev.txt
 Dockerfile
 Procfile
 render.yaml

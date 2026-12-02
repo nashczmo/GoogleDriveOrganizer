@@ -260,6 +260,61 @@ class TestTaxonomyAndNamingRules(unittest.TestCase):
         self.assertEqual(plans[6].proposed_filename, "20260805_api_client.py")
         self.assertEqual(plans[7].proposed_filename, "Resume John Doe.pdf")
 
+    def test_clean_english_filenames_not_falsely_renamed(self) -> None:
+        clean_names = [
+            ("Docker Architecture Guide.pdf", "application/pdf"),
+            ("Doctor Appointment Notes.pdf", "application/pdf"),
+            (
+                "Doctoral Thesis Draft.docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ),
+            ("Document Review Checklist.pdf", "application/pdf"),
+            ("Photography Portfolio.pdf", "application/pdf"),
+            ("Image Compression Paper.pdf", "application/pdf"),
+            ("Scandinavian Design Notes.pdf", "application/pdf"),
+            ("Screenshot Architecture Diagram.png", "image/png"),
+            ("Received Invoice Acme.pdf", "application/pdf"),
+        ]
+        for filename, mime_type in clean_names:
+            with self.subTest(filename=filename):
+                self.assertFalse(od.is_messy_camera_or_scan_file(filename, mime_type))
+
+        messy_names = [
+            ("IMG_20260512_143022.jpg", "image/jpeg"),
+            ("WhatsApp Image 2026-05-12 at 14.30.00.jpeg", "image/jpeg"),
+            ("photo_2026-05-12_14-30-00.jpg", "image/jpeg"),
+            ("Scan_0001.pdf", "application/pdf"),
+            ("doc_0012.pdf", "application/pdf"),
+            ("Screenshot 2026-05-12 at 14.20.10.png", "image/png"),
+        ]
+        for filename, mime_type in messy_names:
+            with self.subTest(filename=filename):
+                self.assertTrue(od.is_messy_camera_or_scan_file(filename, mime_type))
+
+        now_utc = datetime(2026, 12, 1, tzinfo=UTC)
+        items = [
+            od.DriveFileItem(
+                file_id=f"clean_{idx}",
+                original_name=filename,
+                mime_type=mime_type,
+                parent_ids=["root"],
+                original_folder_hint="",
+                is_in_root=True,
+                created_time="2026-10-01T12:00:00Z",
+                modified_time="2026-10-01T12:00:00Z",
+                size_bytes=1024,
+            )
+            for idx, (filename, mime_type) in enumerate(clean_names)
+        ]
+        decisions = [
+            od.RawClassification(idx, "Work and Career", "Notes", "Unwanted Rename")
+            for idx in range(len(items))
+        ]
+        plans = od.finalize_organization_plan(items, decisions, now_utc=now_utc, dry_run=True)
+        for (filename, _), plan in zip(clean_names, plans, strict=True):
+            self.assertEqual(plan.proposed_filename, filename)
+            self.assertFalse(plan.renamed)
+
 
 class TestBackoffAndDryRunPipeline(unittest.TestCase):
     """Tests for exponential backoff retries and dry-run batch execution."""
@@ -564,6 +619,120 @@ class TestPickerScanAndResilientMoves(unittest.TestCase):
         last_kwargs = service.files().update.call_args.kwargs
         self.assertEqual(last_kwargs["addParents"], "dest_id")
         self.assertNotIn("removeParents", last_kwargs)
+
+    def test_flatten_to_root_never_trashes_folders_in_public_mode(self) -> None:
+        scan = od.ScanResult(
+            root_id="root_id",
+            folders=[
+                od.DriveFolderNode(
+                    folder_id="fld_1",
+                    name="Project Assets",
+                    parent_ids=["root_id"],
+                    folder_path="Project Assets",
+                    depth=1,
+                    can_trash=True,
+                )
+            ],
+            files=[
+                od.DriveFileItem(
+                    file_id="file_1",
+                    original_name="notes.txt",
+                    mime_type="text/plain",
+                    parent_ids=["fld_1"],
+                    original_folder_hint="Project Assets",
+                    is_in_root=False,
+                    created_time="2026-07-02T10:00:00Z",
+                    modified_time="2026-07-02T10:00:00Z",
+                    size_bytes=256,
+                )
+            ],
+        )
+
+        mock_service = MagicMock()
+        moved_dry, trashed_dry = od.flatten_to_root(
+            mock_service, scan, dry_run=True, scope_mode="public"
+        )
+        self.assertEqual(moved_dry, 1)
+        self.assertEqual(trashed_dry, 0)
+
+        moved_live, trashed_live = od.flatten_to_root(
+            mock_service, scan, dry_run=False, scope_mode="public"
+        )
+        self.assertEqual(moved_live, 1)
+        self.assertEqual(trashed_live, 0)
+        for call in mock_service.files().update.call_args_list:
+            body = call.kwargs.get("body", {})
+            self.assertNotEqual(body, {"trashed": True})
+
+    def test_scan_selected_drive_items_root_fallback_identifies_root_files(self) -> None:
+        service = MagicMock()
+        service.files().get().execute.side_effect = [
+            _make_http_error(403, "insufficientFilePermissions"),
+            {
+                "id": "file_root",
+                "name": "root_receipt.pdf",
+                "mimeType": "application/pdf",
+                "parents": ["0AOpaqueRootId"],
+                "createdTime": "2026-07-01T10:00:00Z",
+                "size": "512",
+                "trashed": False,
+            },
+        ]
+
+        with patch.object(
+            od,
+            "_paginate_drive_query",
+            return_value=[{"id": "file_root", "parents": ["0AOpaqueRootId"]}],
+        ):
+            scan = od.scan_selected_drive_items(
+                service,
+                ["file_root"],
+                frozenset({"colab notebooks"}),
+            )
+
+        self.assertEqual(scan.root_id, "0AOpaqueRootId")
+        self.assertEqual(len(scan.files), 1)
+        self.assertTrue(scan.files[0].is_in_root)
+
+        moved_count, trashed_count = od.flatten_to_root(
+            service, scan, dry_run=True, scope_mode="public"
+        )
+        self.assertEqual(moved_count, 0)
+        self.assertEqual(trashed_count, 0)
+
+    def test_apply_phase2_creates_only_needed_top_folders(self) -> None:
+        service = MagicMock()
+        service.files().list().execute.return_value = {"files": []}
+        service.files().create().execute.return_value = {"id": "created_folder_id"}
+
+        plans = [
+            od.PlannedFileAction(
+                file_id="f1",
+                original_filename="Receipt.pdf",
+                original_folder_path="(Root)",
+                flattened_root_filename="Receipt.pdf",
+                proposed_main_folder="Finance and Receipts",
+                proposed_subfolder="",
+                proposed_full_folder_path="Finance and Receipts",
+                proposed_filename="Receipt.pdf",
+                renamed=False,
+                mime_type="application/pdf",
+                created_date="2026-10-01",
+                size_bytes=512,
+                status="PENDING_MOVE",
+                can_move=True,
+                can_rename=True,
+            )
+        ]
+
+        applied = od.apply_phase2_organization(service, "root_id", plans)
+        self.assertEqual(applied, 1)
+        created_names = [
+            call.kwargs["body"]["name"]
+            for call in service.files().create.call_args_list
+            if "body" in call.kwargs
+        ]
+        self.assertEqual(created_names, ["Finance and Receipts"])
 
 
 if __name__ == "__main__":

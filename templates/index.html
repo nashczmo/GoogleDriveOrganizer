@@ -26,6 +26,7 @@
       "description": "Stateless Google Drive cleanup and AI folder organizer with client-side Gemini, OpenRouter, and Ollama sorting."
     }
   </script>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 87.3 78'%3E%3Cpath d='m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z' fill='%230066da'/%3E%3Cpath d='m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0-1.2 4.5h27.5z' fill='%2300ac47'/%3E%3Cpath d='m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z' fill='%23ea4335'/%3E%3Cpath d='m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z' fill='%2300832d'/%3E%3Cpath d='m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z' fill='%232684fc'/%3E%3Cpath d='m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z' fill='%23ffba00'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
@@ -72,13 +73,20 @@
           </div>
         </div>
 
-        <div id="pickerGroup" class="field hidden">
-          <label>Selected Drive items</label>
+        <p id="pickerKeyWarning" class="alert-banner hidden" role="alert">
+          Set GOOGLE_PICKER_API_KEY on the server to enable Google Picker in public mode.
+        </p>
+
+        <div id="pickerGroup" class="field hidden" role="group" aria-labelledby="pickerGroupLabel">
+          <span id="pickerGroupLabel" class="field-label">Selected Drive files</span>
           <div class="picker-row">
-            <button id="openPickerBtn" class="btn btn-secondary" type="button">Choose Files or Folders</button>
-            <span id="pickerSummary" class="inline-note">No items selected</span>
+            <button id="openPickerBtn" class="btn btn-secondary" type="button">Choose Files</button>
+            <span id="pickerSummary" class="inline-note">No files selected</span>
             <button id="clearPickerBtn" class="btn-link hidden" type="button">Clear</button>
           </div>
+          <p id="pickerFolderHelp" class="tip-note">
+            Open any folder in Google Picker and press Ctrl+A (or Cmd+A) to select all files inside.
+          </p>
         </div>
 
         <div class="field">
@@ -102,12 +110,12 @@
         </div>
 
         <div class="provider-tabs" role="tablist" aria-label="LLM Provider">
-          <button class="seg-btn active" type="button" data-provider="gemini" role="tab" aria-selected="true">Google Gemini</button>
-          <button class="seg-btn" type="button" data-provider="openrouter" role="tab" aria-selected="false">OpenRouter</button>
-          <button class="seg-btn" type="button" data-provider="ollama" role="tab" aria-selected="false">Ollama</button>
+          <button id="tabGemini" class="seg-btn active" type="button" data-provider="gemini" role="tab" aria-selected="true" aria-controls="panelGemini" tabindex="0">Google Gemini</button>
+          <button id="tabOpenRouter" class="seg-btn" type="button" data-provider="openrouter" role="tab" aria-selected="false" aria-controls="panelOpenRouter" tabindex="-1">OpenRouter</button>
+          <button id="tabOllama" class="seg-btn" type="button" data-provider="ollama" role="tab" aria-selected="false" aria-controls="panelOllama" tabindex="-1">Ollama</button>
         </div>
 
-        <div id="panelGemini">
+        <div id="panelGemini" role="tabpanel" aria-labelledby="tabGemini">
           <div class="field-grid">
             <div class="field">
               <label for="geminiApiKeyInput">Gemini API key</label>
@@ -121,10 +129,18 @@
             </div>
             <div class="field">
               <label for="geminiModelSelect">Model</label>
-              <select id="geminiModelSelect" class="select">
-                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
-                <option value="gemini-3.8-flash">gemini-3.8-flash</option>
-              </select>
+              <input
+                id="geminiModelSelect"
+                class="input"
+                type="text"
+                list="geminiModelsList"
+                value="gemini-3.5-flash-lite"
+                placeholder="gemini-3.5-flash-lite"
+              >
+              <datalist id="geminiModelsList">
+                <option value="gemini-3.5-flash-lite"></option>
+                <option value="gemini-3.8-flash"></option>
+              </datalist>
             </div>
           </div>
           <ol class="setup-steps">
@@ -133,7 +149,7 @@
           </ol>
         </div>
 
-        <div id="panelOpenRouter" class="hidden">
+        <div id="panelOpenRouter" class="hidden" role="tabpanel" aria-labelledby="tabOpenRouter">
           <div class="field-grid">
             <div class="field">
               <label for="openrouterApiKeyInput">OpenRouter API key</label>
@@ -162,7 +178,7 @@
           </ol>
         </div>
 
-        <div id="panelOllama" class="hidden">
+        <div id="panelOllama" class="hidden" role="tabpanel" aria-labelledby="tabOllama">
           <div class="field-grid">
             <div class="field">
               <label for="ollamaUrlInput">Ollama URL</label>
@@ -193,7 +209,7 @@
             <li>Click <strong>Test Connection</strong> above to load your local models.</li>
           </ol>
           <div id="ollamaCorsTip" class="tip-note hidden">
-            Set OLLAMA_ORIGINS="*" before restarting Ollama, and click Allow on Chrome's Local Network Access prompt if asked.
+            Set OLLAMA_ORIGINS="*" before restarting Ollama, and click Allow on Chrome's Local Network Access prompt if asked. On Windows or macOS, quit the Ollama menu-bar or tray app first before restarting Ollama with OLLAMA_ORIGINS set.
           </div>
         </div>
       </section>
@@ -217,10 +233,14 @@
         <div class="progress-track">
           <div id="progressFill" class="progress-fill"></div>
         </div>
+        <div id="progressMetaRow" class="progress-meta hidden" aria-live="polite">
+          <span id="progressStepText"></span>
+          <span id="progressEtaText"></span>
+        </div>
 
-        <details class="log-details">
+        <details id="logDetails" class="log-details">
           <summary>Activity log</summary>
-          <div id="logFeed" class="log-feed">
+          <div id="logFeed" class="log-feed" role="log" aria-live="polite">
             <div class="log-line">Waiting to start. A dry run preview is required before applying changes.</div>
           </div>
         </details>

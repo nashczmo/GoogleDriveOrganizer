@@ -82,12 +82,25 @@ class TestWebPagesAndConfig(unittest.TestCase):
                 self.assertIn('property="og:type" content="website"', html)
                 self.assertIn("gemini-3.5-flash-lite", html)
                 self.assertIn("gemini-3.8-flash", html)
+                self.assertIn('list="geminiModelsList"', html)
+                self.assertIn('role="tabpanel"', html)
+                self.assertIn('<link rel="icon"', html)
                 self.assertIn("http://localhost:11434", html)
                 self.assertIn("Test Connection", html)
                 self.assertIn("Run Dry Run Preview", html)
                 self.assertIn("Apply Live Changes", html)
+                self.assertIn('id="progressMetaRow" class="progress-meta hidden"', html)
+                self.assertIn('id="progressStepText"', html)
+                self.assertIn('id="progressEtaText"', html)
+                self.assertIn('<details id="logDetails" class="log-details">', html)
+                self.assertIn("<summary>Activity log</summary>", html)
+                self.assertIn('id="logFeed"', html)
                 self.assertIn('href="/privacy"', html)
                 self.assertIn('href="/terms"', html)
+
+                favicon = client.get("/favicon.ico")
+                self.assertEqual(favicon.status_code, 200)
+                self.assertIn("image/svg+xml", favicon.headers["content-type"])
 
                 privacy = client.get("/privacy")
                 self.assertEqual(privacy.status_code, 200)
@@ -106,6 +119,11 @@ class TestWebPagesAndConfig(unittest.TestCase):
                     '<link rel="canonical" href="https://drive-organizer.vercel.app/terms">',
                     terms.text,
                 )
+
+                for forbidden in ("—", "|", "·"):
+                    self.assertNotIn(forbidden, html)
+                    self.assertNotIn(forbidden, privacy.text)
+                    self.assertNotIn(forbidden, terms.text)
 
                 health = client.get("/healthz")
                 self.assertEqual(health.status_code, 200)
@@ -163,11 +181,25 @@ class TestWebPagesAndConfig(unittest.TestCase):
     def test_vercel_json_routes_to_fastapi_app(self) -> None:
         vercel_path = Path(__file__).resolve().parent.parent / "vercel.json"
         data = json.loads(vercel_path.read_text(encoding="utf-8"))
-        self.assertEqual(data["version"], 2)
-        self.assertEqual(data["builds"][0]["src"], "app.py")
-        self.assertEqual(data["builds"][0]["use"], "@vercel/python")
-        self.assertEqual(data["routes"][0]["src"], "/(.*)")
-        self.assertEqual(data["routes"][0]["dest"], "app.py")
+        self.assertEqual(data["functions"]["app.py"]["maxDuration"], 60)
+        self.assertEqual(data["rewrites"][0]["source"], "/((?!static/).*)")
+        self.assertEqual(data["rewrites"][0]["destination"], "app.py")
+        header_map = {h["key"]: h["value"] for h in data["headers"][0]["headers"]}
+        self.assertEqual(header_map["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(header_map["Referrer-Policy"], "strict-origin-when-cross-origin")
+        self.assertEqual(header_map["X-Frame-Options"], "SAMEORIGIN")
+
+    def test_redirect_uri_defaults_to_app_base_url_callback(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "APP_BASE_URL": "https://my-app.vercel.app",
+                "REDIRECT_URI": "",
+            },
+            clear=False,
+        ):
+            cfg = web_app.load_web_config()
+            self.assertEqual(cfg.redirect_uri, "https://my-app.vercel.app/auth/callback")
 
     def test_api_config_reports_scope_mode_and_auth_state(self) -> None:
         cfg_public = _make_config(scope_mode="public")
@@ -223,6 +255,11 @@ class TestOAuthSessionFlow(unittest.TestCase):
                 login_res = client.get("/auth/login", follow_redirects=False)
                 self.assertEqual(login_res.status_code, 302)
                 self.assertIn("accounts.google.com", login_res.headers["location"])
+                mock_flow.authorization_url.assert_called_once_with(
+                    access_type="offline",
+                    include_granted_scopes="false",
+                    prompt="consent",
+                )
                 self.assertIn(web_app.OAUTH_FLOW_COOKIE_NAME, client.cookies)
 
                 bad_state = client.get(
@@ -439,6 +476,59 @@ class TestStatelessDriveEndpoints(unittest.TestCase):
         with patch.dict(os.environ, {"SCOPE_MODE": "invalid"}, clear=False):
             with self.assertRaises(ValueError):
                 web_app.load_web_config()
+
+    def test_public_apply_passes_scope_mode_public_to_flatten(self) -> None:
+        cfg = _make_config(scope_mode="public")
+        mock_service = MagicMock()
+
+        with (
+            patch.object(web_app, "load_web_config", return_value=cfg),
+            patch.object(web_app, "_build_drive_service", return_value=mock_service),
+            patch.object(od, "flatten_to_root", return_value=(0, 0)) as mock_flatten,
+            patch.object(od, "apply_phase2_organization", return_value=1),
+        ):
+            with TestClient(web_app.app) as client:
+                _sign_in_test_client(client, cfg)
+                res = client.post(
+                    "/api/drive/apply",
+                    json={
+                        "confirmed": True,
+                        "root_id": "root_id",
+                        "root_existing_names": [],
+                        "folders": [
+                            {
+                                "folder_id": "fld_1",
+                                "name": "Picked",
+                                "parent_ids": ["root_id"],
+                                "folder_path": "Picked",
+                                "depth": 1,
+                                "can_trash": True,
+                            }
+                        ],
+                        "selected_items": [
+                            {
+                                "file_id": "f1",
+                                "original_filename": "notes.txt",
+                                "original_folder_path": "Picked",
+                                "flattened_root_filename": "notes.txt",
+                                "proposed_main_folder": "Personal and Admin",
+                                "proposed_subfolder": "",
+                                "proposed_filename": "notes.txt",
+                                "renamed": False,
+                                "mime_type": "text/plain",
+                                "created_date": "2026-10-01",
+                                "size_bytes": 42,
+                                "can_move": True,
+                                "can_rename": True,
+                                "parent_ids": ["fld_1"],
+                                "is_in_root": False,
+                            }
+                        ],
+                    },
+                )
+                self.assertEqual(res.status_code, 200)
+                self.assertEqual(res.json()["trashed_folder_count"], 0)
+                self.assertEqual(mock_flatten.call_args.kwargs["scope_mode"], "public")
 
 
 if __name__ == "__main__":

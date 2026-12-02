@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field
 import organize_drive as od
 
 os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
+load_dotenv(override=False)
 
 APP_DIR = Path(__file__).resolve().parent
 SESSION_COOKIE_NAME = "gdo_session"
@@ -243,7 +244,6 @@ def _resolve_configured_base_url(redirect_uri: str) -> str:
 def load_web_config() -> WebAppConfig:
     """Load web application settings from `.env` and process environment."""
     global _WARNED_EPHEMERAL_SECRET
-    load_dotenv(override=True)
 
     scope_mode = os.getenv("SCOPE_MODE", "testing").strip().lower() or "testing"
     if scope_mode not in {"testing", "public"}:
@@ -263,11 +263,9 @@ def load_web_config() -> WebAppConfig:
 
     client_id = os.getenv("GOOGLE_CLIENT_ID", "").strip()
     client_secret = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
-    redirect_uri = (
-        os.getenv("REDIRECT_URI", "http://localhost:8000/auth/callback").strip()
-        or "http://localhost:8000/auth/callback"
-    )
-    app_base_url = _resolve_configured_base_url(redirect_uri)
+    raw_redirect_uri = os.getenv("REDIRECT_URI", "").strip()
+    app_base_url = _resolve_configured_base_url(raw_redirect_uri)
+    redirect_uri = raw_redirect_uri or f"{app_base_url}/auth/callback"
     picker_key = os.getenv("GOOGLE_PICKER_API_KEY", "").strip()
     app_id = os.getenv("GOOGLE_APP_ID", "").strip() or _derive_app_id(client_id)
 
@@ -486,6 +484,28 @@ def terms_of_service(request: Request) -> HTMLResponse:
     )
 
 
+FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 87.3 78">'
+    '<path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/>'
+    '<path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z" fill="#00ac47"/>'
+    '<path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#ea4335"/>'
+    '<path d="m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z" fill="#00832d"/>'
+    '<path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc"/>'
+    '<path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00"/>'
+    "</svg>"
+)
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon() -> Response:
+    """Serve the Google Drive Organizer SVG icon for browser favicon requests."""
+    return Response(
+        content=FAVICON_SVG,
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
 @app.get("/robots.txt", response_class=PlainTextResponse)
 def robots_txt(request: Request) -> PlainTextResponse:
     """Serve crawler instructions pointing to /sitemap.xml."""
@@ -579,7 +599,7 @@ def auth_login(request: Request) -> RedirectResponse:
     flow = _build_oauth_flow(cfg)
     auth_url, state = flow.authorization_url(
         access_type="offline",
-        include_granted_scopes="true",
+        include_granted_scopes="false",
         prompt="consent",
     )
     cipher = CookieCipher(cfg.secret_key)
@@ -706,7 +726,12 @@ def api_drive_scan(
     else:
         scan = od.scan_my_drive(service, excluded_set)
 
-    flattened_count, trashed_count = od.flatten_to_root(service, scan, dry_run=True)
+    flattened_count, trashed_count = od.flatten_to_root(
+        service,
+        scan,
+        dry_run=True,
+        scope_mode=cfg.scope_mode,
+    )
 
     serialized_files: list[dict[str, Any]] = []
     for item in scan.files:
@@ -978,7 +1003,12 @@ def api_drive_apply(
         files=drive_items,
     )
 
-    flattened_count, trashed_count = od.flatten_to_root(service, scan, dry_run=False)
+    flattened_count, trashed_count = od.flatten_to_root(
+        service,
+        scan,
+        dry_run=False,
+        scope_mode=cfg.scope_mode,
+    )
     for drive_item, plan in zip(drive_items, plans, strict=True):
         plan.flattened_root_filename = drive_item.flattened_root_name or plan.original_filename
 

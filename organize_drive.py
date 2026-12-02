@@ -264,10 +264,16 @@ RETRYABLE_403_REASONS: frozenset[str] = frozenset(
 CLEAN_DATED_NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2} [A-Za-z][A-Za-z ]*$")
 MESSY_FILE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^(img|dsc|dcim|pxl|mvimg|vid|mov|gopr|dji)[_\-\s]?\d+", re.IGNORECASE),
-    re.compile(r"^(screen\s?shot|screenshot)[_\-\s]?\d*", re.IGNORECASE),
-    re.compile(r"^(whatsapp|fb_img|received|photo|image)[_\-\s]?\d*", re.IGNORECASE),
     re.compile(
-        r"^(scan|scanned|camscanner|adobe\s?scan|genius\s?scan|doc|document|ccf|epson)[_\-\s]?\d*",
+        r"^(screen\s?shot|screenshot)(?:$|[_\-\s]+(?:\d+|\(\d+\)))",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:whatsapp(?:[_\-\s]+(?:image|video|audio|doc))?|fb_img|received|photo|image)[_\-\s]+\d+",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(scan|scanned|camscanner|adobe\s?scan|genius\s?scan|doc|document|ccf|epson)[_\-\s]+\d+",
         re.IGNORECASE,
     ),
     re.compile(
@@ -437,7 +443,7 @@ def _parse_bool(value: str | None, default: bool = True) -> bool:
 
 def load_config(dry_run_override: bool | None = None) -> OrganizerConfig:
     """Load configuration from `.env` and process environment variables."""
-    load_dotenv()
+    load_dotenv(override=False)
     raw_excluded = os.getenv("EXCLUDED_FOLDERS", "Colab Notebooks")
     excluded = {
         entry.strip().casefold()
@@ -796,6 +802,25 @@ def scan_selected_drive_items(
     except HttpError:
         root_id = "root"
 
+    known_root_file_ids: set[str] = set()
+    if root_id == "root":
+        try:
+            root_files = _paginate_drive_query(
+                service,
+                query="'root' in parents and trashed = false",
+                fields="id, parents",
+            )
+            for root_file in root_files:
+                rf_id = str(root_file.get("id", "")).strip()
+                if rf_id:
+                    known_root_file_ids.add(rf_id)
+                if root_id == "root":
+                    rf_parents = list(root_file.get("parents") or [])
+                    if len(rf_parents) == 1 and rf_parents[0]:
+                        root_id = str(rf_parents[0])
+        except Exception:
+            pass
+
     unique_ids: list[str] = []
     seen_ids: set[str] = set()
     for raw_id in selected_ids:
@@ -901,7 +926,11 @@ def scan_selected_drive_items(
             continue
         seen_file_ids.add(file_id)
         parents = list(raw_file.get("parents") or [])
-        is_in_root = root_id in parents
+        is_in_root = (
+            (root_id in parents)
+            or (file_id in known_root_file_ids)
+            or (not parents)
+        )
         file_name = str(raw_file.get("name", "Untitled"))
         if is_in_root:
             scan.root_existing_names.add(file_name.casefold())
@@ -991,6 +1020,7 @@ def flatten_to_root(
     scan: ScanResult,
     *,
     dry_run: bool,
+    scope_mode: str = "testing",
 ) -> tuple[int, int]:
     """Phase 1: Move nested files to root Drive and trash emptied old folders."""
     used_names_lower = set(scan.root_existing_names)
@@ -1036,6 +1066,9 @@ def flatten_to_root(
             item.is_in_root = True
 
         moved_count += 1
+
+    if scope_mode == "public":
+        return moved_count, 0
 
     # Trash empty folders bottom-up (deepest first).
     folders_bottom_up = sorted(scan.folders, key=lambda f: f.depth, reverse=True)
@@ -1784,9 +1817,6 @@ def apply_phase2_organization(
     """Create clean Title Case folders and move/rename flattened files into them."""
     folder_cache: dict[tuple[str, str], str] = {}
 
-    for top_folder in ALLOWED_TOP_FOLDERS:
-        _get_or_create_folder(service, top_folder, root_id, folder_cache)
-
     applied_count = 0
     for plan in plans:
         if not plan.can_move:
@@ -1960,7 +1990,7 @@ def run_organizer(
         "Completed",
         100,
         (
-            f"{'Dry run' if config.dry_run else 'Live organization'} finished — "
+            f"{'Dry run' if config.dry_run else 'Live organization'} finished, "
             f"{len(plans)} files written to {config.plan_csv_file}."
         ),
     )
