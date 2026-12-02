@@ -3,18 +3,18 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Google Drive Organizer — Clean AI Folder Sorting &amp; File Cleanup</title>
-  <meta name="description" content="Organize your Google Drive into clean Title Case folders in two safe phases using browser-based Gemini, OpenRouter, or local Ollama AI—with a Dry Run preview and zero server database.">
+  <title>Google Drive Organizer, AI Folder Sorting and File Cleanup</title>
+  <meta name="description" content="Organize your Google Drive into clean folders using browser-based Gemini, OpenRouter, or local Ollama AI with a dry run preview and zero server database.">
   <meta name="robots" content="index, follow">
   <link rel="canonical" href="{{ canonical_url }}">
-  <meta property="og:title" content="Google Drive Organizer — Clean AI Folder Sorting &amp; File Cleanup">
-  <meta property="og:description" content="Flatten messy folders, preview every move and rename in an interactive Dry Run table, and sort Google Drive with 100% client-side AI.">
+  <meta property="og:title" content="Google Drive Organizer, AI Folder Sorting and File Cleanup">
+  <meta property="og:description" content="Flatten messy folders, preview every move and rename in an interactive dry run table, and sort Google Drive with client-side AI.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="{{ canonical_url }}">
   <meta property="og:site_name" content="Google Drive Organizer">
   <meta name="twitter:card" content="summary">
-  <meta name="twitter:title" content="Google Drive Organizer — Clean AI Folder Sorting &amp; File Cleanup">
-  <meta name="twitter:description" content="Flatten messy folders, preview every move and rename in an interactive Dry Run table, and sort Google Drive with 100% client-side AI.">
+  <meta name="twitter:title" content="Google Drive Organizer, AI Folder Sorting and File Cleanup">
+  <meta name="twitter:description" content="Flatten messy folders, preview every move and rename in an interactive dry run table, and sort Google Drive with client-side AI.">
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -28,246 +28,241 @@
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
-  <a class="skip-link" href="#mainStage">Skip to workspace</a>
+  <a class="skip-link" href="#mainContent">Skip to content</a>
 
-  <header class="topbar">
-    <a class="topbar-brand" href="/" aria-label="Google Drive Organizer">
-      <svg class="drive-logo" viewBox="0 0 87.3 78" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-        <path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/>
-        <path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z" fill="#00ac47"/>
-        <path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#ea4335"/>
-        <path d="m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z" fill="#00832d"/>
-        <path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc"/>
-        <path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00"/>
-      </svg>
-      <span class="brand-name">Drive Organizer</span>
-    </a>
+  <main id="mainContent" class="page-wrap">
+    <div class="narrow-col">
+      <header class="hero-header">
+        <svg class="drive-logo" viewBox="0 0 87.3 78" xmlns="http://www.w3.org/2000/svg" aria-label="Google Drive logo">
+          <path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/>
+          <path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z" fill="#00ac47"/>
+          <path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#ea4335"/>
+          <path d="m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z" fill="#00832d"/>
+          <path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc"/>
+          <path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00"/>
+        </svg>
+        <h1>Google Drive Organizer</h1>
+        <p class="subtitle">Flatten nested folders, preview clean names, and organize your Drive with browser AI.</p>
+      </header>
 
-    <div class="topbar-right">
-      <span id="authBadge" class="badge">Checking...</span>
-      <div id="signedOutPanel" class="topbar-auth">
-        <a id="signInBtn" class="btn btn-primary btn-sm" href="/auth/login">Sign in with Google</a>
-      </div>
-      <div id="signedInPanel" class="topbar-auth hidden">
-        <button id="signOutBtn" class="btn-ghost" type="button">Sign out</button>
-      </div>
-    </div>
-  </header>
+      <div id="authErrorBanner" class="alert-banner hidden" role="alert"></div>
 
-  <div class="workspace">
-    <aside class="config-rail" aria-label="Configuration">
-      <section class="rail-section" aria-label="Drive Scope">
-        <div class="rail-head">
-          <h2 class="rail-title">Drive Scope</h2>
-          <span id="scopeModeBadge" class="badge">Checking...</span>
+      <hr class="divider">
+
+      <section aria-label="Google Drive Account and Scope">
+        <div class="section-head">
+          <h2 class="section-title">Google Drive</h2>
+          <span id="scopeModeBadge" class="status-text">Checking access mode...</span>
         </div>
 
-        <div id="oauthSetupHint" class="setup-hint hidden">
-          Set <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> in <code>.env</code>.
+        <div class="account-bar">
+          <div id="signedOutPanel" class="auth-group">
+            <a id="signInBtn" class="btn btn-primary" href="/auth/login">Sign in with Google</a>
+            <span id="oauthSetupHint" class="inline-note hidden">
+              Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env to enable sign-in.
+            </span>
+          </div>
+          <span id="authBadge" class="status-text">Checking sign-in...</span>
+          <div id="signedInPanel" class="auth-group hidden">
+            <button id="signOutBtn" class="text-link" type="button">Sign out</button>
+          </div>
         </div>
 
         <div id="pickerGroup" class="field hidden">
-          <label>Selected Items</label>
+          <label>Selected Drive items</label>
           <div class="picker-row">
-            <button id="openPickerBtn" class="btn btn-secondary btn-sm" type="button">Choose Files or Folders</button>
-            <span id="pickerSummary" class="rail-meta">No items selected</span>
+            <button id="openPickerBtn" class="btn btn-secondary" type="button">Choose Files or Folders</button>
+            <span id="pickerSummary" class="inline-note">No items selected</span>
             <button id="clearPickerBtn" class="btn-link hidden" type="button">Clear</button>
           </div>
         </div>
-      </section>
 
-      <hr class="rail-divider">
-
-      <section class="rail-section" aria-label="Exclusions">
         <div class="field">
-          <label for="excludedFoldersInput">Excluded Folders</label>
+          <label for="excludedFoldersInput">Excluded folders (comma-separated)</label>
           <input
             id="excludedFoldersInput"
-            class="input mono-input"
+            class="input"
             type="text"
             value="Colab Notebooks"
             placeholder="Colab Notebooks, Backups"
-            spellcheck="false"
           >
         </div>
       </section>
 
-      <hr class="rail-divider">
+      <hr class="divider">
 
-      <section class="rail-section" aria-label="AI Provider">
-        <div class="rail-head">
-          <h2 class="rail-title">AI Provider</h2>
-          <button id="clearKeysBtn" class="btn-link" type="button">Clear keys</button>
+      <section aria-label="AI Provider Setup">
+        <div class="section-head">
+          <h2 class="section-title">AI Provider</h2>
+          <button id="clearKeysBtn" class="btn-link" type="button">Clear saved keys</button>
         </div>
 
-        <div class="segmented" role="tablist" aria-label="LLM Provider">
-          <button class="seg-btn active" type="button" data-provider="gemini" role="tab" aria-selected="true">Gemini</button>
+        <div class="provider-tabs" role="tablist" aria-label="LLM Provider">
+          <button class="seg-btn active" type="button" data-provider="gemini" role="tab" aria-selected="true">Google Gemini</button>
           <button class="seg-btn" type="button" data-provider="openrouter" role="tab" aria-selected="false">OpenRouter</button>
           <button class="seg-btn" type="button" data-provider="ollama" role="tab" aria-selected="false">Ollama</button>
         </div>
 
         <div id="panelGemini">
-          <div class="field">
-            <label for="geminiApiKeyInput">API Key</label>
-            <input
-              id="geminiApiKeyInput"
-              class="input mono-input"
-              type="password"
-              placeholder="AIza..."
-              autocomplete="off"
-            >
+          <div class="field-grid">
+            <div class="field">
+              <label for="geminiApiKeyInput">Gemini API key</label>
+              <input
+                id="geminiApiKeyInput"
+                class="input"
+                type="password"
+                placeholder="Paste your Google AI Studio key"
+                autocomplete="off"
+              >
+            </div>
+            <div class="field">
+              <label for="geminiModelSelect">Model</label>
+              <select id="geminiModelSelect" class="select">
+                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+                <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+              </select>
+            </div>
           </div>
-          <div class="field">
-            <label for="geminiModelSelect">Model</label>
-            <select id="geminiModelSelect" class="select mono-input">
-              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
-              <option value="gemini-3.8-flash">gemini-3.8-flash</option>
-            </select>
-          </div>
+          <ol class="setup-steps">
+            <li>Visit <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">aistudio.google.com</a>, click <strong>Get API key</strong>, and choose <strong>Create API key</strong> for a free key.</li>
+            <li>Paste the key above. It stays saved only in your browser and is never sent to our server.</li>
+          </ol>
         </div>
 
         <div id="panelOpenRouter" class="hidden">
-          <div class="field">
-            <label for="openrouterApiKeyInput">API Key</label>
-            <input
-              id="openrouterApiKeyInput"
-              class="input mono-input"
-              type="password"
-              placeholder="sk-or-..."
-              autocomplete="off"
-            >
+          <div class="field-grid">
+            <div class="field">
+              <label for="openrouterApiKeyInput">OpenRouter API key</label>
+              <input
+                id="openrouterApiKeyInput"
+                class="input"
+                type="password"
+                placeholder="Paste your OpenRouter key"
+                autocomplete="off"
+              >
+            </div>
+            <div class="field">
+              <label for="openrouterModelInput">Model</label>
+              <input
+                id="openrouterModelInput"
+                class="input"
+                type="text"
+                value="openai/gpt-4o-mini"
+                placeholder="openai/gpt-4o-mini"
+              >
+            </div>
           </div>
-          <div class="field">
-            <label for="openrouterModelInput">Model ID</label>
-            <input
-              id="openrouterModelInput"
-              class="input mono-input"
-              type="text"
-              value="openai/gpt-4o-mini"
-              placeholder="openai/gpt-4o-mini"
-              spellcheck="false"
-            >
-          </div>
+          <ol class="setup-steps">
+            <li>Create a free key at <a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer">openrouter.ai/keys</a> and paste it above.</li>
+            <li>Enter any model ID above, including free models ending in <strong>:free</strong>.</li>
+          </ol>
         </div>
 
         <div id="panelOllama" class="hidden">
-          <div class="field">
-            <label for="ollamaUrlInput">Endpoint</label>
-            <div class="input-row">
-              <input
-                id="ollamaUrlInput"
-                class="input mono-input"
-                type="url"
-                value="http://localhost:11434"
-                placeholder="http://localhost:11434"
-                spellcheck="false"
-              >
-              <button id="testOllamaBtn" class="btn btn-secondary btn-sm" type="button">Test Connection</button>
+          <div class="field-grid">
+            <div class="field">
+              <label for="ollamaUrlInput">Ollama URL</label>
+              <div class="input-row">
+                <input
+                  id="ollamaUrlInput"
+                  class="input"
+                  type="url"
+                  value="http://localhost:11434"
+                  placeholder="http://localhost:11434"
+                >
+                <button id="testOllamaBtn" class="btn btn-secondary" type="button">Test Connection</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="ollamaModelSelect">Installed model</label>
+              <select id="ollamaModelSelect" class="select">
+                <option value="qwen2.5:3b">qwen2.5:3b</option>
+              </select>
             </div>
           </div>
-          <div class="field">
-            <label for="ollamaModelSelect">Model</label>
-            <select id="ollamaModelSelect" class="select mono-input">
-              <option value="qwen2.5:3b">qwen2.5:3b</option>
-            </select>
+          <div class="status-row">
+            <span id="ollamaStatusText" class="inline-note">Requests run directly from your browser to local Ollama.</span>
+            <button id="toggleOllamaTipBtn" class="btn-link" type="button">Browser access help</button>
           </div>
-          <div class="rail-status-row">
-            <span id="ollamaStatusText" class="rail-status-text">Direct browser request</span>
-            <button id="toggleOllamaTipBtn" class="btn-link" type="button">CORS help</button>
-          </div>
-          <div id="ollamaCorsTip" class="tip-box hidden">
-            <div>1. Set <code>OLLAMA_ORIGINS="*"</code> and restart Ollama.</div>
-            <div>2. Allow Chrome's Local Network Access prompt.</div>
+          <ol class="setup-steps">
+            <li>Run Ollama locally on port <strong>11434</strong> and set <strong>OLLAMA_ORIGINS</strong> to allow this website.</li>
+            <li>Click <strong>Test Connection</strong> above to load your local models.</li>
+          </ol>
+          <div id="ollamaCorsTip" class="tip-note hidden">
+            Set OLLAMA_ORIGINS="*" before restarting Ollama, and click Allow on Chrome's Local Network Access prompt if asked.
           </div>
         </div>
       </section>
 
-      <footer class="rail-footer">
-        <div class="rail-footer-links">
-          <a href="/privacy">Privacy</a>
-          <a href="/terms">Terms</a>
-        </div>
-        <span class="rail-footer-tag">BYOK · Zero-DB</span>
-      </footer>
-    </aside>
+      <hr class="divider">
 
-    <main id="mainStage" class="main-stage">
-      <div id="authErrorBanner" class="alert-banner hidden" role="alert"></div>
-
-      <div class="stage-header">
-        <div class="stage-heading">
-          <h1 class="stage-title">Proposed File Moves</h1>
-          <span id="planMeta" class="plan-meta">0 selected · awaiting scan</span>
-        </div>
-        <div class="stage-actions">
-          <button id="downloadCsvBtn" class="btn btn-secondary hidden" type="button">Export CSV</button>
+      <section aria-label="Actions and Progress">
+        <div class="actions-row">
           <button id="dryRunBtn" class="btn btn-primary" type="button" title="Run Dry Run Preview">Run Dry Run</button>
-          <button id="applyLiveBtn" class="btn btn-apply" type="button" title="Apply Live Changes" disabled>Apply Changes</button>
+          <button id="applyLiveBtn" class="btn btn-secondary" type="button" title="Apply Live Changes" disabled>Apply Changes</button>
+          <button id="downloadCsvBtn" class="btn btn-secondary hidden" type="button">Download CSV</button>
         </div>
-      </div>
 
-      <section class="status-strip" aria-label="Execution Status">
-        <div class="status-bar">
-          <div class="phase-group">
-            <span id="phasePill" class="phase-pill">IDLE</span>
-            <span id="progressMessage" class="progress-message">Sign in and run a dry run to inspect proposed moves.</span>
+        <div class="progress-line">
+          <div>
+            <span id="phasePill" class="phase-label">Ready</span>
+            <span id="progressMessage">Sign in with Google and choose an AI provider to start.</span>
           </div>
           <span id="progressPct" class="progress-pct">0%</span>
         </div>
         <div class="progress-track">
           <div id="progressFill" class="progress-fill"></div>
         </div>
-        <div id="logFeed" class="log-feed">
-          <div class="log-line">Waiting for dry run. No Drive files are modified until Apply Changes is confirmed.</div>
-        </div>
-      </section>
 
-      <section class="table-panel" aria-label="Dry Run Preview Table">
-        <div class="table-toolbar">
-          <div class="table-controls">
-            <div class="search-wrap">
-              <input
-                id="searchInput"
-                class="search-input"
-                type="search"
-                placeholder="Filter by file or folder..."
-                aria-label="Search preview table"
-              >
-              <kbd class="kbd-hint" aria-hidden="true">/</kbd>
-            </div>
-            <select id="folderFilterSelect" class="filter-select" aria-label="Filter by folder">
-              <option value="">All Folders</option>
-              <option value="__renamed__">Renamed Only</option>
-            </select>
-            <span class="toolbar-hint">Click row · Shift+click range · &uarr;&darr; navigate</span>
+        <details class="log-details">
+          <summary>Activity log</summary>
+          <div id="logFeed" class="log-feed">
+            <div class="log-line">Waiting to start. A dry run preview is required before applying changes.</div>
           </div>
-        </div>
-        <div id="tableContainer" class="table-wrap">
-          <div class="empty-state">
-            <p class="empty-title">No scan results yet</p>
-            <p class="empty-desc">
-              Configure your Drive scope and AI provider in the left rail, then select Run Dry Run to review renames and destination paths.
-            </p>
-          </div>
-        </div>
+        </details>
       </section>
-    </main>
-  </div>
+    </div>
+
+    <section class="results-col" aria-label="Dry Run Preview Table">
+      <div id="resultsToolbar" class="results-toolbar hidden">
+        <span id="planMeta" class="inline-note">No preview generated yet</span>
+        <div class="results-controls">
+          <select id="folderFilterSelect" class="filter-select" aria-label="Filter by folder">
+            <option value="">All Folders</option>
+            <option value="__renamed__">Renamed Only</option>
+          </select>
+          <input
+            id="searchInput"
+            class="search-input"
+            type="search"
+            placeholder="Search files or folders..."
+            aria-label="Search preview table"
+          >
+        </div>
+      </div>
+      <div id="tableContainer" class="table-wrap"></div>
+    </section>
+
+    <footer class="footer">
+      <a href="/privacy">Privacy</a>
+      <a href="/terms">Terms</a>
+    </footer>
+  </main>
 
   <div id="confirmModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
     <div class="modal">
       <h2 id="confirmTitle">Apply Live Changes to Google Drive?</h2>
       <p id="confirmBody">
         This will flatten nested folders to root, move empty old folders to Trash, and move or
-        rename your selected files into clean Title Case folders.
+        rename your selected files into clean folders.
       </p>
       <div class="modal-actions">
         <button id="cancelLiveBtn" class="btn btn-secondary" type="button">Cancel</button>
-        <button id="confirmLiveBtn" class="btn btn-danger" type="button">Confirm &amp; Apply</button>
+        <button id="confirmLiveBtn" class="btn btn-danger" type="button">Confirm and Apply</button>
       </div>
     </div>
   </div>

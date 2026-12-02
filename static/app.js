@@ -101,6 +101,7 @@ const els = {
   progressPct: document.getElementById("progressPct"),
   progressFill: document.getElementById("progressFill"),
   logFeed: document.getElementById("logFeed"),
+  resultsToolbar: document.getElementById("resultsToolbar"),
   planMeta: document.getElementById("planMeta"),
   folderFilterSelect: document.getElementById("folderFilterSelect"),
   searchInput: document.getElementById("searchInput"),
@@ -138,8 +139,8 @@ function sleep(ms) {
 }
 
 function setBadge(el, stateClass, text) {
-  el.className = "badge " + stateClass;
-  el.innerHTML = `<span class="dot"></span><span>${escapeHtml(text)}</span>`;
+  el.className = "status-text " + stateClass;
+  el.textContent = text;
 }
 
 function appendLog(level, message) {
@@ -161,7 +162,7 @@ function appendLog(level, message) {
 function setProgress(phase, percent, message, tone = "active") {
   const clamped = Math.max(0, Math.min(100, Math.round(percent)));
   els.phasePill.textContent = phase;
-  els.phasePill.className = "phase-pill";
+  els.phasePill.className = "phase-label";
   els.progressFill.className = "progress-fill";
 
   if (tone === "done") {
@@ -269,20 +270,22 @@ async function fetchRuntimeConfig() {
     }
 
     if (cfg.scope_mode === "public") {
-      setBadge(els.scopeModeBadge, "ready", "Public · Picker");
+      setBadge(els.scopeModeBadge, "ready", "Public mode, Google Picker");
     } else {
-      setBadge(els.scopeModeBadge, "warn", "Testing · Full Drive");
+      setBadge(els.scopeModeBadge, "warn", "Full My Drive access");
     }
 
     if (cfg.authenticated) {
-      const label = cfg.user_email || "Connected";
+      const label = cfg.user_email
+        ? `Signed in as ${cfg.user_email}`
+        : "Signed in to Google Drive";
       setBadge(els.authBadge, "ready", label);
       els.signedOutPanel.classList.add("hidden");
       els.signedInPanel.classList.remove("hidden");
       els.pickerGroup.classList.toggle("hidden", !cfg.picker_enabled);
       els.progressMessage.textContent = cfg.picker_enabled
-        ? "Select files via Google Picker, then run a dry run."
-        : "Authenticated. Run Dry Run to scan and classify files.";
+        ? "Choose files or folders with Google Picker, then click Run Dry Run."
+        : "Ready. Click Run Dry Run to scan and preview proposed moves.";
     } else {
       setBadge(els.authBadge, cfg.oauth_configured ? "warn" : "error", "Not signed in");
       els.signedOutPanel.classList.remove("hidden");
@@ -408,7 +411,7 @@ async function testOllamaConnection() {
       } else {
         localStorage.setItem(STORAGE_KEYS.ollamaModel, els.ollamaModelSelect.value);
       }
-      els.ollamaStatusText.textContent = `Connected · ${models.length} model(s) detected.`;
+      els.ollamaStatusText.textContent = `Connected, ${models.length} model(s) loaded.`;
     }
     els.ollamaCorsTip.classList.add("hidden");
   } catch (err) {
@@ -709,89 +712,29 @@ function getFilteredPlanItems() {
   });
 }
 
-function renderFilenameDiff(origName, newName) {
-  const orig = String(origName ?? "");
-  const next = String(newName ?? "");
-  if (orig === next) {
-    return {
-      origHtml: escapeHtml(orig),
-      newHtml: `<span class="diff-unchanged">${escapeHtml(next)}</span>`,
-      changed: false,
-    };
-  }
-
-  let prefixLen = 0;
-  const minLen = Math.min(orig.length, next.length);
-  while (prefixLen < minLen && orig[prefixLen] === next[prefixLen]) {
-    prefixLen++;
-  }
-
-  let suffixLen = 0;
-  while (
-    suffixLen < minLen - prefixLen &&
-    orig[orig.length - 1 - suffixLen] === next[next.length - 1 - suffixLen]
-  ) {
-    suffixLen++;
-  }
-
-  const origPrefix = orig.slice(0, prefixLen);
-  const origMid = orig.slice(prefixLen, orig.length - suffixLen);
-  const origSuffix = suffixLen > 0 ? orig.slice(orig.length - suffixLen) : "";
-
-  const newPrefix = next.slice(0, prefixLen);
-  const newMid = next.slice(prefixLen, next.length - suffixLen);
-  const newSuffix = suffixLen > 0 ? next.slice(next.length - suffixLen) : "";
-
-  const origHtml =
-    escapeHtml(origPrefix) +
-    (origMid ? `<span class="diff-del">${escapeHtml(origMid)}</span>` : "") +
-    escapeHtml(origSuffix);
-
-  const newHtml =
-    escapeHtml(newPrefix) +
-    (newMid ? `<span class="diff-add">${escapeHtml(newMid)}</span>` : "") +
-    escapeHtml(newSuffix);
-
-  return { origHtml, newHtml, changed: true };
-}
-
-function renderFolderPath(pathStr) {
-  const parts = String(pathStr ?? "")
-    .split("/")
-    .map((p) => p.trim())
-    .filter(Boolean);
-  if (parts.length === 0) {
-    return `<span class="dest-path">${escapeHtml(pathStr)}</span>`;
-  }
-  const inner = parts
-    .map((part) => `<span>${escapeHtml(part)}</span>`)
-    .join('<span class="path-sep" aria-hidden="true">/</span>');
-  return `<span class="dest-path">${inner}</span>`;
-}
-
 function renderPlanTable() {
   if (state.planItems.length === 0) {
     state.lastClickedIndex = null;
-    els.planMeta.textContent = "0 selected · awaiting scan";
-    els.tableContainer.innerHTML =
-      '<div class="empty-state">' +
-      '<p class="empty-title">No scan results yet</p>' +
-      '<p class="empty-desc">Configure your Drive scope and AI provider in the left rail, then select Run Dry Run to review renames and destination paths.</p>' +
-      "</div>";
+    if (els.resultsToolbar) {
+      els.resultsToolbar.classList.add("hidden");
+    }
+    els.planMeta.textContent = "No preview generated yet";
+    els.tableContainer.innerHTML = "";
     updateActionButtons();
     return;
   }
 
+  if (els.resultsToolbar) {
+    els.resultsToolbar.classList.remove("hidden");
+  }
+
   const filtered = getFilteredPlanItems();
   const checkedTotal = state.selectedFileIds.size;
-  els.planMeta.textContent = `${checkedTotal} of ${state.planItems.length} selected · showing ${filtered.length}`;
+  els.planMeta.textContent = `${checkedTotal} of ${state.planItems.length} selected, showing ${filtered.length}`;
 
   if (filtered.length === 0) {
     els.tableContainer.innerHTML =
-      '<div class="empty-state">' +
-      '<p class="empty-title">No matching files</p>' +
-      '<p class="empty-desc">Adjust your search query or folder filter to view proposed file moves.</p>' +
-      "</div>";
+      '<div class="empty-state">No files match your search or folder filter.</div>';
     updateActionButtons();
     return;
   }
@@ -801,24 +744,23 @@ function renderPlanTable() {
     .map((item, idx) => {
       const isChecked = state.selectedFileIds.has(item.file_id);
       const checked = isChecked ? "checked" : "";
-      const diff = renderFilenameDiff(item.original_filename, item.proposed_filename);
       const origHint =
         item.original_folder_path && item.original_folder_path !== "(Root)"
-          ? `<span class="file-sub">from ${escapeHtml(item.original_folder_path)}</span>`
+          ? `<span class="file-sub">From ${escapeHtml(item.original_folder_path)}</span>`
           : "";
+      const nameClass = item.renamed ? "name-renamed" : "name-unchanged";
+      const renamedNote = item.renamed ? '<span class="inline-note-tag">(Renamed)</span>' : "";
       const statusNote =
-        item.status === "MOVED" ? '<span class="status-tag">Applied</span>' : "";
+        item.status === "MOVED" ? '<span class="inline-note-tag">(Applied)</span>' : "";
       const rowClass = isChecked ? "" : ' class="is-unchecked"';
-      const arrowClass = diff.changed ? "col-arrow changed" : "col-arrow";
       return `
         <tr${rowClass} data-row-index="${idx}" data-file-id="${escapeHtml(item.file_id)}">
           <td class="col-check">
             <input type="checkbox" class="row-check" data-row-index="${idx}" data-file-id="${escapeHtml(item.file_id)}" ${checked} aria-label="Select ${escapeHtml(item.original_filename)}">
           </td>
-          <td class="mono-cell">${diff.origHtml}${origHint}</td>
-          <td class="${arrowClass}" aria-hidden="true">&rarr;</td>
-          <td class="mono-cell">${diff.newHtml}${statusNote}</td>
-          <td>${renderFolderPath(item.proposed_full_folder_path)}</td>
+          <td>${escapeHtml(item.original_filename)}${origHint}</td>
+          <td><span class="${nameClass}">${escapeHtml(item.proposed_filename)}</span>${renamedNote}${statusNote}</td>
+          <td>${escapeHtml(item.proposed_full_folder_path)}</td>
         </tr>
       `;
     })
@@ -832,7 +774,6 @@ function renderPlanTable() {
             <input type="checkbox" id="selectAllCheckbox" ${allFilteredChecked ? "checked" : ""} aria-label="Select all visible files">
           </th>
           <th>Original Name</th>
-          <th class="col-arrow" aria-hidden="true"></th>
           <th>New Name</th>
           <th>Destination Folder</th>
         </tr>
@@ -1065,7 +1006,7 @@ async function runDryRunPreview() {
     state.planItems.forEach((item) => state.selectedFileIds.add(item.file_id));
     renderPlanTable();
 
-    const summary = `Dry Run complete — ${state.planItems.length} files ready (${planRes.renamed_count} rename(s)). Uncheck any files you want to skip, then click Apply Live Changes.`;
+    const summary = `Dry run complete, ${state.planItems.length} files ready (${planRes.renamed_count} renamed). Uncheck any files to skip, then click Apply Changes.`;
     setProgress("Dry Run Ready", 100, summary, "done");
     appendLog("INFO", summary);
   } catch (err) {
@@ -1107,7 +1048,7 @@ async function applyLiveChanges() {
     });
     renderPlanTable();
 
-    const doneMsg = `Live organization complete — ${res.applied_count} file(s) moved, ${res.trashed_folder_count} empty folder(s) trashed.`;
+    const doneMsg = `Changes applied, ${res.applied_count} file(s) moved and ${res.trashed_folder_count} empty folder(s) moved to Trash.`;
     setProgress("Completed", 100, doneMsg, "done");
     appendLog("INFO", doneMsg);
   } catch (err) {
