@@ -344,7 +344,7 @@ class TestBackoffAndDryRunPipeline(unittest.TestCase):
         with self.assertRaises(HttpError):
             od.call_with_backoff(forbidden_op, max_retries=3, sleep_fn=lambda _: None)
 
-    def test_dry_run_batches_15_and_exports_csv_without_drive_writes(self) -> None:
+    def test_dry_run_batches_by_provider_and_exports_csv_without_drive_writes(self) -> None:
         items = [
             od.DriveFileItem(
                 file_id=f"id_{i}",
@@ -376,7 +376,7 @@ class TestBackoffAndDryRunPipeline(unittest.TestCase):
         mock_service = MagicMock()
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = Path(tmpdir) / "drive_cleanup_plan.csv"
-            config = od.OrganizerConfig(dry_run=True, plan_csv_file=csv_path)
+            config = od.OrganizerConfig(dry_run=True, llm_provider="ollama", plan_csv_file=csv_path)
 
             batch_sizes: list[int] = []
 
@@ -401,7 +401,7 @@ class TestBackoffAndDryRunPipeline(unittest.TestCase):
             ):
                 plans = od.run_organizer(config)
 
-            self.assertEqual(batch_sizes, [15, 11])
+            self.assertEqual(batch_sizes, [10, 10, 6])
             self.assertEqual(len(plans), 26)
             mock_service.files().update.assert_not_called()
             mock_service.files().create.assert_not_called()
@@ -412,6 +412,17 @@ class TestBackoffAndDryRunPipeline(unittest.TestCase):
             self.assertEqual(len(rows), 26)
             self.assertEqual(rows[0]["status"], "DRY_RUN_PROPOSED")
             self.assertEqual(rows[0]["proposed_full_folder_path"], "Photos and Media / Summer Trip")
+
+            cloud_sizes: list[int] = []
+
+            def fake_cloud_batch(batch_items, known_subfolders, cfg):
+                cloud_sizes.append(len(batch_items))
+                return {}
+
+            cloud_config = od.OrganizerConfig(dry_run=True, llm_provider="gemini", plan_csv_file=csv_path)
+            with patch.object(od, "_invoke_llm_batch", side_effect=fake_cloud_batch):
+                od.classify_files_in_batches(items, cloud_config, sleep_fn=lambda _: None)
+            self.assertEqual(cloud_sizes, [25, 1])
 
     def test_ollama_request_uses_600s_timeout_num_ctx_and_think_fallback(self) -> None:
         od._MODELS_WITHOUT_THINK_SUPPORT.discard("qwen2.5:3b")
@@ -511,7 +522,7 @@ class TestBackoffAndDryRunPipeline(unittest.TestCase):
                 modified_time="2026-06-01T10:00:00Z",
                 size_bytes=100,
             )
-            for i in range(16)
+            for i in range(26)
         ]
         sleep_calls: list[float] = []
         with patch.object(od, "_invoke_llm_batch", return_value={}):

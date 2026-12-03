@@ -12,6 +12,18 @@ const ALLOWED_TOP_FOLDERS = [
   "Needs Review",
 ];
 
+const CLOUD_BATCH_SIZE = 25;
+const OLLAMA_BATCH_SIZE = 10;
+const SNIPPET_LIMIT = 220;
+const MAX_DRIVE_NAME_LENGTH = 200;
+const COMPOUND_EXTENSIONS = [".tar.gz", ".tar.bz2", ".tar.xz"];
+const LEADING_DATE_STAMP_RE = /^((?:19|20)\d{2}-\d{2}-\d{2})(?:\s+|$)([\s\S]*)$/;
+const SEPARATOR_CHARS_RE = /[\/\\:*?"<>|_\-\u2010-\u2015\u2212;,()\[\]]+/g;
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]+/g;
+const SINGLE_EXTENSION_RE = /\.([A-Za-z0-9]{1,15})$/;
+const MULTI_DOTS_RE = /\.{2,}/g;
+const BOUNDARY_DOTS_RE = /(?:^|\s)\.+(?=\s|$)/g;
+
 const BATCH_JSON_SCHEMA = {
   type: "object",
   properties: {
@@ -20,12 +32,12 @@ const BATCH_JSON_SCHEMA = {
       items: {
         type: "object",
         properties: {
-          index: { type: "integer" },
-          main_folder: { type: "string", enum: ALLOWED_TOP_FOLDERS },
-          subfolder: { type: "string" },
-          clean_filename: { type: "string" },
+          i: { type: "integer" },
+          f: { type: "string", enum: ALLOWED_TOP_FOLDERS },
+          s: { type: "string" },
+          n: { type: "string" },
         },
-        required: ["index", "main_folder", "subfolder", "clean_filename"],
+        required: ["i", "f", "s", "n"],
         additionalProperties: false,
       },
     },
@@ -42,12 +54,12 @@ const GEMINI_RESPONSE_SCHEMA = {
       items: {
         type: "OBJECT",
         properties: {
-          index: { type: "INTEGER" },
-          main_folder: { type: "STRING", enum: ALLOWED_TOP_FOLDERS },
-          subfolder: { type: "STRING" },
-          clean_filename: { type: "STRING" },
+          i: { type: "INTEGER" },
+          f: { type: "STRING", enum: ALLOWED_TOP_FOLDERS },
+          s: { type: "STRING" },
+          n: { type: "STRING" },
         },
-        required: ["index", "main_folder", "subfolder", "clean_filename"],
+        required: ["i", "f", "s", "n"],
       },
     },
   },
@@ -62,60 +74,65 @@ const STORAGE_KEYS = {
   openrouterModel: "gdo_openrouter_model",
   ollamaUrl: "gdo_ollama_url",
   ollamaModel: "gdo_ollama_model",
+  lastDryRun: "gdo_last_dry_run",
 };
 
-const els = {
-  authErrorBanner: document.getElementById("authErrorBanner"),
-  scopeModeBadge: document.getElementById("scopeModeBadge"),
-  authBadge: document.getElementById("authBadge"),
-  signedOutPanel: document.getElementById("signedOutPanel"),
-  signInBtn: document.getElementById("signInBtn"),
-  oauthSetupHint: document.getElementById("oauthSetupHint"),
-  signedInPanel: document.getElementById("signedInPanel"),
-  signOutBtn: document.getElementById("signOutBtn"),
-  excludedFoldersInput: document.getElementById("excludedFoldersInput"),
-  pickerKeyWarning: document.getElementById("pickerKeyWarning"),
-  pickerGroup: document.getElementById("pickerGroup"),
-  openPickerBtn: document.getElementById("openPickerBtn"),
-  pickerSummary: document.getElementById("pickerSummary"),
-  clearPickerBtn: document.getElementById("clearPickerBtn"),
-  clearKeysBtn: document.getElementById("clearKeysBtn"),
-  providerTabs: Array.from(document.querySelectorAll(".seg-btn")),
-  panelGemini: document.getElementById("panelGemini"),
-  panelOpenRouter: document.getElementById("panelOpenRouter"),
-  panelOllama: document.getElementById("panelOllama"),
-  geminiApiKeyInput: document.getElementById("geminiApiKeyInput"),
-  geminiModelSelect: document.getElementById("geminiModelSelect"),
-  openrouterApiKeyInput: document.getElementById("openrouterApiKeyInput"),
-  openrouterModelInput: document.getElementById("openrouterModelInput"),
-  ollamaUrlInput: document.getElementById("ollamaUrlInput"),
-  ollamaModelSelect: document.getElementById("ollamaModelSelect"),
-  testOllamaBtn: document.getElementById("testOllamaBtn"),
-  ollamaStatusText: document.getElementById("ollamaStatusText"),
-  toggleOllamaTipBtn: document.getElementById("toggleOllamaTipBtn"),
-  ollamaCorsTip: document.getElementById("ollamaCorsTip"),
-  dryRunBtn: document.getElementById("dryRunBtn"),
-  applyLiveBtn: document.getElementById("applyLiveBtn"),
-  downloadCsvBtn: document.getElementById("downloadCsvBtn"),
-  phasePill: document.getElementById("phasePill"),
-  progressMessage: document.getElementById("progressMessage"),
-  progressPct: document.getElementById("progressPct"),
-  progressFill: document.getElementById("progressFill"),
-  progressMetaRow: document.getElementById("progressMetaRow"),
-  progressStepText: document.getElementById("progressStepText"),
-  progressEtaText: document.getElementById("progressEtaText"),
-  logDetails: document.getElementById("logDetails"),
-  logFeed: document.getElementById("logFeed"),
-  resultsToolbar: document.getElementById("resultsToolbar"),
-  planMeta: document.getElementById("planMeta"),
-  folderFilterSelect: document.getElementById("folderFilterSelect"),
-  searchInput: document.getElementById("searchInput"),
-  tableContainer: document.getElementById("tableContainer"),
-  confirmModal: document.getElementById("confirmModal"),
-  confirmBody: document.getElementById("confirmBody"),
-  cancelLiveBtn: document.getElementById("cancelLiveBtn"),
-  confirmLiveBtn: document.getElementById("confirmLiveBtn"),
-};
+const els =
+  typeof document !== "undefined"
+    ? {
+        authErrorBanner: document.getElementById("authErrorBanner"),
+        scopeModeBadge: document.getElementById("scopeModeBadge"),
+        authBadge: document.getElementById("authBadge"),
+        signedOutPanel: document.getElementById("signedOutPanel"),
+        signInBtn: document.getElementById("signInBtn"),
+        oauthSetupHint: document.getElementById("oauthSetupHint"),
+        signedInPanel: document.getElementById("signedInPanel"),
+        signOutBtn: document.getElementById("signOutBtn"),
+        excludedFoldersInput: document.getElementById("excludedFoldersInput"),
+        pickerKeyWarning: document.getElementById("pickerKeyWarning"),
+        pickerGroup: document.getElementById("pickerGroup"),
+        openPickerBtn: document.getElementById("openPickerBtn"),
+        pickerSummary: document.getElementById("pickerSummary"),
+        clearPickerBtn: document.getElementById("clearPickerBtn"),
+        clearKeysBtn: document.getElementById("clearKeysBtn"),
+        providerTabs: Array.from(document.querySelectorAll(".seg-btn")),
+        panelGemini: document.getElementById("panelGemini"),
+        panelOpenRouter: document.getElementById("panelOpenRouter"),
+        panelOllama: document.getElementById("panelOllama"),
+        geminiApiKeyInput: document.getElementById("geminiApiKeyInput"),
+        geminiModelSelect: document.getElementById("geminiModelSelect"),
+        openrouterApiKeyInput: document.getElementById("openrouterApiKeyInput"),
+        openrouterModelInput: document.getElementById("openrouterModelInput"),
+        ollamaUrlInput: document.getElementById("ollamaUrlInput"),
+        ollamaModelSelect: document.getElementById("ollamaModelSelect"),
+        testOllamaBtn: document.getElementById("testOllamaBtn"),
+        ollamaStatusText: document.getElementById("ollamaStatusText"),
+        toggleOllamaTipBtn: document.getElementById("toggleOllamaTipBtn"),
+        ollamaCorsTip: document.getElementById("ollamaCorsTip"),
+        dryRunBtn: document.getElementById("dryRunBtn"),
+        applyLiveBtn: document.getElementById("applyLiveBtn"),
+        downloadCsvBtn: document.getElementById("downloadCsvBtn"),
+        restoreDryRunBtn: document.getElementById("restoreDryRunBtn"),
+        phasePill: document.getElementById("phasePill"),
+        progressMessage: document.getElementById("progressMessage"),
+        progressPct: document.getElementById("progressPct"),
+        progressFill: document.getElementById("progressFill"),
+        progressMetaRow: document.getElementById("progressMetaRow"),
+        progressStepText: document.getElementById("progressStepText"),
+        progressEtaText: document.getElementById("progressEtaText"),
+        logDetails: document.getElementById("logDetails"),
+        logFeed: document.getElementById("logFeed"),
+        resultsToolbar: document.getElementById("resultsToolbar"),
+        planMeta: document.getElementById("planMeta"),
+        folderFilterSelect: document.getElementById("folderFilterSelect"),
+        searchInput: document.getElementById("searchInput"),
+        tableContainer: document.getElementById("tableContainer"),
+        confirmModal: document.getElementById("confirmModal"),
+        confirmBody: document.getElementById("confirmBody"),
+        cancelLiveBtn: document.getElementById("cancelLiveBtn"),
+        confirmLiveBtn: document.getElementById("confirmLiveBtn"),
+      }
+    : {};
 
 const APPLY_CHUNK_SIZE = 12;
 const RATE_LIMIT_BACKOFF_MS = [15000, 30000, 60000];
@@ -135,6 +152,122 @@ const state = {
   pickerApiPromise: null,
   modalReturnFocus: null,
 };
+
+function stripSpacesAndDots(value) {
+  return String(value ?? "").replace(/^[ .]+|[ .]+$/g, "");
+}
+
+function lstripSpacesAndDots(value) {
+  return String(value ?? "").replace(/^[ .]+/, "");
+}
+
+function rstripSpacesAndDots(value) {
+  return String(value ?? "").replace(/[ .]+$/, "");
+}
+
+function sanitize_drive_name(name, is_renamed = false, options = {}) {
+  const isFolder = Boolean(options && options.isFolder);
+  const mimeType = String((options && options.mimeType) || "");
+  const fallback = isFolder ? "General" : "Untitled File";
+
+  const raw = String(name ?? "").replace(CONTROL_CHARS_RE, " ").trim();
+  if (!raw) {
+    return fallback;
+  }
+
+  let stem = raw;
+  let ext = "";
+  if (!isFolder && !mimeType.startsWith("application/vnd.google-apps.")) {
+    if (raw.endsWith(".")) {
+      const working = rstripSpacesAndDots(raw);
+      if (!working) {
+        return fallback;
+      }
+      stem = working;
+    } else {
+      const working = raw;
+      const lowerWorking = working.toLowerCase();
+      let matchedCompound = false;
+      for (const compound of COMPOUND_EXTENSIONS) {
+        if (lowerWorking.endsWith(compound) && working.length > compound.length) {
+          const splitIdx = working.length - compound.length;
+          stem = working.slice(0, splitIdx);
+          ext = working.slice(splitIdx);
+          matchedCompound = true;
+          break;
+        }
+      }
+      if (!matchedCompound) {
+        const extMatch = working.match(SINGLE_EXTENSION_RE);
+        if (extMatch && /[A-Za-z]/.test(extMatch[1]) && working.length > extMatch[0].length) {
+          ext = extMatch[0];
+          stem = working.slice(0, working.length - ext.length);
+        }
+      }
+    }
+
+    while (ext) {
+      const strippedStem = rstripSpacesAndDots(stem);
+      if (strippedStem.toLowerCase().endsWith(ext.toLowerCase())) {
+        stem = strippedStem.slice(0, strippedStem.length - ext.length);
+      } else {
+        break;
+      }
+    }
+  }
+
+  stem = lstripSpacesAndDots(stem);
+  let datePrefix = "";
+  if (is_renamed && !isFolder) {
+    const dateMatch = stem.match(LEADING_DATE_STAMP_RE);
+    if (dateMatch) {
+      datePrefix = dateMatch[1];
+      stem = dateMatch[2];
+    }
+  }
+
+  stem = stem.replace(SEPARATOR_CHARS_RE, " ");
+  stem = stem.replace(MULTI_DOTS_RE, " ");
+  stem = stem.replace(BOUNDARY_DOTS_RE, " ");
+  stem = stripSpacesAndDots(stem.trim().replace(/\s+/g, " "))
+    .trim()
+    .replace(/\s+/g, " ");
+
+  let fullStem;
+  if (datePrefix) {
+    fullStem = stem ? `${datePrefix} ${stem}` : `${datePrefix} ${fallback}`;
+  } else {
+    fullStem = stem || fallback;
+  }
+
+  const extChars = Array.from(ext);
+  const maxStem = Math.max(1, MAX_DRIVE_NAME_LENGTH - extChars.length);
+  const stemChars = Array.from(fullStem);
+  if (stemChars.length > maxStem) {
+    fullStem = rstripSpacesAndDots(stemChars.slice(0, maxStem).join(""));
+    if (!fullStem) {
+      fullStem = rstripSpacesAndDots(Array.from(fallback).slice(0, maxStem).join("")) || "File";
+    }
+  }
+
+  return `${fullStem}${ext}`;
+}
+
+const sanitizeDriveName = sanitize_drive_name;
+
+function trimSnippet(rawText, limit = SNIPPET_LIMIT) {
+  return String(rawText ?? "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .slice(0, limit)
+    .trim();
+}
+
+function getBatchSizeForProvider(provider) {
+  return String(provider || "").trim().toLowerCase() === "ollama"
+    ? OLLAMA_BATCH_SIZE
+    : CLOUD_BATCH_SIZE;
+}
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -263,6 +396,116 @@ function setProgress(phase, percent, message, tone = "active") {
   els.progressFill.style.width = `${clamped}%`;
 }
 
+function readSavedDryRun() {
+  if (typeof localStorage === "undefined") {
+    return null;
+  }
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.lastDryRun);
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.planItems) || parsed.planItems.length === 0) {
+      return null;
+    }
+    const currentEmail = state.config?.user_email || "";
+    const currentScope = state.config?.scope_mode || "";
+    if (currentEmail && parsed.userEmail && parsed.userEmail !== currentEmail) {
+      return null;
+    }
+    if (currentScope && parsed.scopeMode && parsed.scopeMode !== currentScope) {
+      return null;
+    }
+    return parsed;
+  } catch (err) {
+    return null;
+  }
+}
+
+function saveDryRunToStorage() {
+  if (typeof localStorage === "undefined" || !state.planItems || state.planItems.length === 0) {
+    return;
+  }
+  const basePayload = {
+    savedAt: new Date().toISOString(),
+    userEmail: state.config?.user_email || "",
+    scopeMode: state.config?.scope_mode || "testing",
+    scanResult: state.scanResult
+      ? {
+          root_id: state.scanResult.root_id || "root",
+          root_existing_names: state.scanResult.root_existing_names || [],
+          folders: state.scanResult.folders || [],
+        }
+      : { root_id: "root", root_existing_names: [], folders: [] },
+    planItems: state.planItems,
+    selectedFileIds: Array.from(state.selectedFileIds),
+  };
+  try {
+    localStorage.setItem(STORAGE_KEYS.lastDryRun, JSON.stringify(basePayload));
+  } catch (err) {
+    try {
+      const compactPayload = {
+        ...basePayload,
+        scanResult: {
+          root_id: basePayload.scanResult.root_id,
+          root_existing_names: [],
+          folders: [],
+        },
+      };
+      localStorage.setItem(STORAGE_KEYS.lastDryRun, JSON.stringify(compactPayload));
+    } catch (innerErr) {
+      // Ignore storage quota or private browsing errors
+    }
+  }
+  updateRestoreDryRunButton();
+}
+
+function clearSavedDryRun() {
+  if (typeof localStorage === "undefined") {
+    return;
+  }
+  try {
+    localStorage.removeItem(STORAGE_KEYS.lastDryRun);
+  } catch (err) {
+    // Ignore storage errors
+  }
+  updateRestoreDryRunButton();
+}
+
+function updateRestoreDryRunButton() {
+  if (!els.restoreDryRunBtn) {
+    return;
+  }
+  const authed = Boolean(state.config && state.config.authenticated);
+  const canRestore = authed && !state.isBusy && state.planItems.length === 0 && Boolean(readSavedDryRun());
+  els.restoreDryRunBtn.classList.toggle("hidden", !canRestore);
+}
+
+function restoreLastDryRun() {
+  const saved = readSavedDryRun();
+  if (!saved) {
+    updateRestoreDryRunButton();
+    return;
+  }
+  state.scanResult = saved.scanResult || {
+    root_id: "root",
+    root_existing_names: [],
+    folders: [],
+  };
+  state.planItems = saved.planItems;
+  const restoredIds = Array.isArray(saved.selectedFileIds)
+    ? saved.selectedFileIds
+    : saved.planItems.filter((item) => item.status !== "MOVED").map((item) => item.file_id);
+  state.selectedFileIds = new Set(restoredIds);
+  renderPlanTable();
+  clearProgressMeta();
+  const pendingCount = state.planItems.filter((item) => item.status !== "MOVED").length;
+  const msg = `Restored last dry run (${state.planItems.length} files, ${pendingCount} pending).`;
+  setProgress("Dry Run Restored", 100, msg, "done");
+  appendLog("INFO", msg);
+}
+
 function updateActionButtons() {
   const authed = Boolean(state.config && state.config.authenticated);
   const hasPendingSelection = state.planItems.some(
@@ -271,6 +514,7 @@ function updateActionButtons() {
   els.dryRunBtn.disabled = state.isBusy || !authed;
   els.applyLiveBtn.disabled = state.isBusy || !authed || !hasPendingSelection;
   els.downloadCsvBtn.classList.toggle("hidden", state.planItems.length === 0);
+  updateRestoreDryRunButton();
 }
 
 function selectProvider(provider) {
@@ -520,38 +764,34 @@ async function testOllamaConnection() {
 
 function buildLlmMessages(batchItems, knownSubfolders) {
   const systemPrompt =
-    "You are an expert personal file organizer. Classify each file into EXACTLY ONE " +
-    "allowed top-level folder:\n" +
-    ALLOWED_TOP_FOLDERS.map((f) => `- ${f}`).join("\n") +
-    "\n\nRules:\n" +
-    "1. NEVER use numbers, numeric prefixes, course codes, or underscores (_) in any " +
-    "folder or subfolder name.\n" +
-    "2. Use clean Title Case for `subfolder` (e.g., 'Graduation Photos', " +
-    "'Project DANILO', 'Computer Science'). Leave `subfolder` as '' when unsure or unrelated.\n" +
-    "3. Reuse existing (main_folder, subfolder) pairs when files belong to the same event, " +
-    "course, or project.\n" +
-    "4. For `clean_filename`, provide a short descriptive Title Case phrase (no underscores, " +
-    "no date prefix, no extension) if it looks like a messy camera or scan file; otherwise " +
-    "return the original filename.\n" +
-    '5. Respond ONLY with valid JSON of the exact shape: {"items": [{"index": 0, ' +
-    '"main_folder": "...", "subfolder": "...", "clean_filename": "..."}]}.';
+    "Classify each file into ONE folder: " +
+    ALLOWED_TOP_FOLDERS.join(", ") +
+    ". Rules: " +
+    "s=Title Case topic subfolder using spaces only (no numbers, codes, _, -, /); '' if unsure; reuse sub pairs. " +
+    "n=short space-only Title Case phrase (no date/ext) ONLY for messy camera/scan names, else ''. " +
+    'Reply JSON only: {"items":[{"i":0,"f":"...","s":"...","n":""}]}.';
 
-  const summaries = batchItems.map((item, idx) => ({
-    index: idx,
-    filename: item.original_name,
-    mime_type: item.mime_type,
-    original_folder_hint: item.original_folder_hint,
-    created_date: item.created_date,
-    size_bytes: item.size_bytes,
-    text_snippet: (item.text_snippet || "").slice(0, 500),
-  }));
+  const summaries = batchItems.map((item, idx) => {
+    const entry = {
+      i: idx,
+      n: item.original_name,
+      m: String(item.mime_type || "").replace(/^application\/vnd\.google-apps\./, ""),
+      d: item.created_date,
+    };
+    if (item.original_folder_hint) {
+      entry.h = item.original_folder_hint;
+    }
+    const snippet = trimSnippet(item.text_snippet, SNIPPET_LIMIT);
+    if (snippet) {
+      entry.t = snippet;
+    }
+    return entry;
+  });
 
-  const userPayload = {
-    existing_event_or_topic_subfolders: knownSubfolders
-      .slice(-50)
-      .map(([main_folder, subfolder]) => ({ main_folder, subfolder })),
-    files: summaries,
-  };
+  const userPayload = { files: summaries };
+  if (knownSubfolders.length > 0) {
+    userPayload.sub = knownSubfolders.slice(-30);
+  }
 
   return [
     { role: "system", content: systemPrompt },
@@ -688,7 +928,10 @@ function extractJsonObject(rawContent) {
   if (Array.isArray(parsed.results)) {
     return { items: parsed.results };
   }
-  if (Number.isInteger(parsed.index) && typeof parsed.main_folder === "string") {
+  if (
+    (Number.isInteger(parsed.i) || Number.isInteger(parsed.index)) &&
+    typeof (parsed.f ?? parsed.main_folder) === "string"
+  ) {
     return { items: [parsed] };
   }
   return parsed;
@@ -885,26 +1128,38 @@ async function invokeClientLlmBatch(
 
       const entries = Array.isArray(parsed.items) ? parsed.items : [];
       const mapped = new Map();
+      const normalizeLlmEntry = (entry, fallbackIdx) => {
+        const rawMain = String(entry.f ?? entry.main_folder ?? "Needs Review").trim();
+        const rawSub = String(entry.s ?? entry.subfolder ?? "").trim();
+        const rawClean = String(entry.n ?? entry.clean_filename ?? "").trim();
+        const sanitizedMain = rawMain ? sanitize_drive_name(rawMain, false, { isFolder: true }) : "Needs Review";
+        const sanitizedSub =
+          rawSub && /[\p{L}\p{N}]/u.test(rawSub.replace(SEPARATOR_CHARS_RE, " "))
+            ? sanitize_drive_name(rawSub, false, { isFolder: true })
+            : "";
+        const sanitizedClean = rawClean
+          ? sanitize_drive_name(rawClean, false, { mimeType: batchItems[fallbackIdx]?.mime_type || "" })
+          : "";
+        return {
+          index: fallbackIdx,
+          main_folder: sanitizedMain,
+          subfolder: sanitizedSub,
+          clean_filename: sanitizedClean,
+        };
+      };
+
       for (const entry of entries) {
-        if (entry && Number.isInteger(entry.index) && entry.index >= 0 && entry.index < batchItems.length) {
-          mapped.set(entry.index, {
-            index: entry.index,
-            main_folder: String(entry.main_folder || "Needs Review").trim(),
-            subfolder: String(entry.subfolder || "").trim(),
-            clean_filename: String(entry.clean_filename || "").trim(),
-          });
+        if (!entry || typeof entry !== "object") continue;
+        const idx = entry.i ?? entry.index;
+        if (Number.isInteger(idx) && idx >= 0 && idx < batchItems.length) {
+          mapped.set(idx, normalizeLlmEntry(entry, idx));
         }
       }
 
       if (mapped.size === 0 && entries.length === batchItems.length) {
         entries.forEach((entry, posIdx) => {
-          if (entry && typeof entry.main_folder === "string") {
-            mapped.set(posIdx, {
-              index: posIdx,
-              main_folder: String(entry.main_folder || "Needs Review").trim(),
-              subfolder: String(entry.subfolder || "").trim(),
-              clean_filename: String(entry.clean_filename || "").trim(),
-            });
+          if (entry && typeof (entry.f ?? entry.main_folder) === "string") {
+            mapped.set(posIdx, normalizeLlmEntry(entry, posIdx));
           }
         });
       }
@@ -1059,7 +1314,19 @@ function renderPlanTable() {
           : "";
       const nameClass = item.renamed ? "name-renamed" : "name-unchanged";
       const renamedNote = item.renamed ? '<span class="inline-note-tag">(Renamed)</span>' : "";
-      const statusNote = isMoved ? '<span class="inline-note-tag">(Applied)</span>' : "";
+      let statusNote = "";
+      if (isMoved) {
+        statusNote = '<span class="inline-note-tag">(Applied)</span>';
+      } else if (item.status === "FAILED") {
+        statusNote = '<span class="inline-note-tag error-tag">(Failed)</span>';
+      } else if (item.status === "NEEDS_REVIEW") {
+        statusNote = '<span class="inline-note-tag error-tag">(Needs review)</span>';
+      } else if (item.status === "SKIPPED_NO_PERMISSION") {
+        statusNote = '<span class="inline-note-tag">(No permission)</span>';
+      }
+      const errorHint = item.error_reason
+        ? `<span class="file-sub error-sub">${escapeHtml(item.error_reason)}</span>`
+        : "";
       const rowClass = isChecked ? "" : ' class="is-unchecked"';
       return `
         <tr${rowClass} data-row-index="${idx}" data-file-id="${escapeHtml(item.file_id)}">
@@ -1069,7 +1336,7 @@ function renderPlanTable() {
             </label>
           </td>
           <td>${escapeHtml(item.original_filename)}${origHint}</td>
-          <td><span class="${nameClass}">${escapeHtml(item.proposed_filename)}</span>${renamedNote}${statusNote}</td>
+          <td><span class="${nameClass}">${escapeHtml(item.proposed_filename)}</span>${renamedNote}${statusNote}${errorHint}</td>
           <td>${escapeHtml(item.proposed_full_folder_path)}</td>
         </tr>
       `;
@@ -1118,6 +1385,7 @@ function renderPlanTable() {
       }
     }
     state.lastClickedIndex = idx;
+    saveDryRunToStorage();
     renderPlanTable();
     const nextFocus = els.tableContainer.querySelector(`.row-check[data-row-index="${idx}"]`);
     if (nextFocus) {
@@ -1136,6 +1404,7 @@ function renderPlanTable() {
           state.selectedFileIds.delete(item.file_id);
         }
       });
+      saveDryRunToStorage();
       renderPlanTable();
       const restored = document.getElementById("selectAllCheckbox");
       if (restored) restored.focus({ preventScroll: true });
@@ -1298,7 +1567,7 @@ async function runDryRunPreview() {
       text_snippet: snippetMap.get(f.file_id) || "",
     }));
 
-    const batchSize = state.config?.batch_size || 15;
+    const batchSize = getBatchSizeForProvider(providerCfg.provider);
     const totalBatches = Math.ceil(filesWithSnippets.length / batchSize);
     const knownSubfolders = [];
     const seenPairs = new Set();
@@ -1408,6 +1677,7 @@ async function runDryRunPreview() {
 
     state.planItems = planRes.items || [];
     state.planItems.forEach((item) => state.selectedFileIds.add(item.file_id));
+    saveDryRunToStorage();
     renderPlanTable();
 
     clearProgressMeta();
@@ -1466,6 +1736,13 @@ async function applyLiveChanges() {
       );
 
       const chunkStart = performance.now();
+      const sanitizedChunk = chunk.map((item) => ({
+        ...item,
+        proposed_main_folder: sanitize_drive_name(item.proposed_main_folder, false, { isFolder: true }),
+        proposed_subfolder: item.proposed_subfolder
+          ? sanitize_drive_name(item.proposed_subfolder, false, { isFolder: true })
+          : "",
+      }));
       const res = await apiJson("/api/drive/apply", {
         method: "POST",
         body: JSON.stringify({
@@ -1473,7 +1750,7 @@ async function applyLiveChanges() {
           root_id: state.scanResult.root_id,
           root_existing_names: state.scanResult.root_existing_names || [],
           folders: isLastChunk ? state.scanResult.folders || [] : [],
-          selected_items: chunk,
+          selected_items: sanitizedChunk,
         }),
       });
       chunkDurations.push(performance.now() - chunkStart);
@@ -1489,9 +1766,16 @@ async function applyLiveChanges() {
         }
         if (updated.status === "MOVED") {
           state.selectedFileIds.delete(item.file_id);
+        } else if (updated.status === "FAILED" && updated.error_reason) {
+          appendLog("ERROR", `${item.original_filename}: ${updated.error_reason}`);
         }
-        return { ...item, status: updated.status };
+        return {
+          ...item,
+          status: updated.status,
+          error_reason: updated.error_reason || "",
+        };
       });
+      saveDryRunToStorage();
       renderPlanTable();
       appendLog("INFO", `Moved ${totalApplied} of ${selectedItems.length} files`);
       if (isLastChunk && totalTrashedFolders > 0) {
@@ -1604,6 +1888,7 @@ function bindEvents() {
     state.planItems = [];
     state.selectedFileIds.clear();
     state.selectedPickerItems = [];
+    clearSavedDryRun();
     clearProgressMeta();
     if (els.logDetails) {
       els.logDetails.open = false;
@@ -1627,6 +1912,9 @@ function bindEvents() {
 
   els.dryRunBtn.addEventListener("click", runDryRunPreview);
   els.downloadCsvBtn.addEventListener("click", downloadPlanCsv);
+  if (els.restoreDryRunBtn) {
+    els.restoreDryRunBtn.addEventListener("click", restoreLastDryRun);
+  }
   els.folderFilterSelect.addEventListener("change", renderPlanTable);
   els.searchInput.addEventListener("input", renderPlanTable);
 
@@ -1707,7 +1995,18 @@ function bindEvents() {
   });
 }
 
-populateFolderFilter();
-restoreLocalSettings();
-bindEvents();
-fetchRuntimeConfig();
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    sanitize_drive_name,
+    sanitizeDriveName,
+    trimSnippet,
+    getBatchSizeForProvider,
+    buildLlmMessages,
+    extractJsonObject,
+  };
+} else {
+  populateFolderFilter();
+  restoreLocalSettings();
+  bindEvents();
+  fetchRuntimeConfig();
+}

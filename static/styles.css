@@ -680,6 +680,11 @@ tbody tr:last-child td {
   font-weight: 400;
 }
 
+.inline-note-tag.error-tag,
+.error-sub {
+  color: var(--red);
+}
+
 .empty-state {
   padding: 24px 0;
   font-size: 13.5px;

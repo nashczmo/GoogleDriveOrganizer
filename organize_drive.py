@@ -33,8 +33,11 @@ T = TypeVar("T")
 ProgressCallback = Callable[[str, int, str], None]
 
 SCOPES: list[str] = ["https://www.googleapis.com/auth/drive"]
-BATCH_SIZE = 15
-SNIPPET_LIMIT = 500
+CLOUD_BATCH_SIZE = 25
+OLLAMA_BATCH_SIZE = 10
+BATCH_SIZE = CLOUD_BATCH_SIZE
+SNIPPET_LIMIT = 220
+MAX_DRIVE_NAME_LENGTH = 200
 ARCHIVE_AGE_DAYS = 365
 OLLAMA_REQUEST_TIMEOUT = 600
 GEMINI_BATCH_DELAY_SECONDS = 4.0
@@ -187,7 +190,11 @@ GAME_MINECRAFT_EXTENSIONS: frozenset[str] = frozenset(
     }
 )
 
-CODE_ASSET_EXTENSIONS: frozenset[str] = TEXT_CODE_EXTENSIONS | frozenset(
+PROSE_DOCUMENT_EXTENSIONS: frozenset[str] = frozenset(
+    {".txt", ".md", ".markdown", ".csv", ".tsv", ".log"}
+)
+
+CODE_ASSET_EXTENSIONS: frozenset[str] = (TEXT_CODE_EXTENSIONS - PROSE_DOCUMENT_EXTENSIONS) | frozenset(
     {
         ".svg",
         ".vue",
@@ -262,6 +269,12 @@ RETRYABLE_403_REASONS: frozenset[str] = frozenset(
 )
 
 CLEAN_DATED_NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2} [A-Za-z][A-Za-z ]*$")
+LEADING_DATE_STAMP_RE = re.compile(r"^((?:19|20)\d{2}-\d{2}-\d{2})(?:\s+|$)(.*)$")
+SEPARATOR_CHARS_RE = re.compile(r"[\/\\:*?\"<>|_\-\u2010-\u2015\u2212;,()\[\]]+")
+CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+SINGLE_EXTENSION_RE = re.compile(r"\.([A-Za-z0-9]{1,15})$")
+MULTI_DOTS_RE = re.compile(r"\.{2,}")
+BOUNDARY_DOTS_RE = re.compile(r"(?:^|\s)\.+(?=\s|$)")
 MESSY_FILE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^(img|dsc|dcim|pxl|mvimg|vid|mov|gopr|dji)[_\-\s]?\d+", re.IGNORECASE),
     re.compile(
@@ -292,15 +305,15 @@ BATCH_JSON_SCHEMA: dict[str, Any] = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "index": {"type": "integer"},
-                    "main_folder": {
+                    "i": {"type": "integer"},
+                    "f": {
                         "type": "string",
                         "enum": list(ALLOWED_TOP_FOLDERS),
                     },
-                    "subfolder": {"type": "string"},
-                    "clean_filename": {"type": "string"},
+                    "s": {"type": "string"},
+                    "n": {"type": "string"},
                 },
-                "required": ["index", "main_folder", "subfolder", "clean_filename"],
+                "required": ["i", "f", "s", "n"],
                 "additionalProperties": False,
             },
         }
@@ -317,15 +330,15 @@ GEMINI_RESPONSE_SCHEMA: dict[str, Any] = {
             "items": {
                 "type": "OBJECT",
                 "properties": {
-                    "index": {"type": "INTEGER"},
-                    "main_folder": {
+                    "i": {"type": "INTEGER"},
+                    "f": {
                         "type": "STRING",
                         "enum": list(ALLOWED_TOP_FOLDERS),
                     },
-                    "subfolder": {"type": "STRING"},
-                    "clean_filename": {"type": "STRING"},
+                    "s": {"type": "STRING"},
+                    "n": {"type": "STRING"},
                 },
-                "required": ["index", "main_folder", "subfolder", "clean_filename"],
+                "required": ["i", "f", "s", "n"],
             },
         }
     },
@@ -334,6 +347,11 @@ GEMINI_RESPONSE_SCHEMA: dict[str, Any] = {
 
 console = Console()
 logger = logging.getLogger("drive_organizer")
+
+
+def get_batch_size_for_provider(provider: str) -> int:
+    """Return optimal LLM batch size: 10 for local Ollama, 25 for cloud APIs."""
+    return OLLAMA_BATCH_SIZE if provider.strip().lower() == "ollama" else CLOUD_BATCH_SIZE
 
 
 @dataclass(frozen=True)
@@ -354,7 +372,15 @@ class OrganizerConfig:
     credentials_file: Path = Path("credentials.json")
     token_file: Path = Path("token.json")
     plan_csv_file: Path = Path("drive_cleanup_plan.csv")
-    batch_size: int = BATCH_SIZE
+    batch_size: int = 0
+
+    def __post_init__(self) -> None:
+        if self.batch_size <= 0:
+            object.__setattr__(
+                self,
+                "batch_size",
+                get_batch_size_for_provider(self.llm_provider),
+            )
 
 
 @dataclass
@@ -386,6 +412,7 @@ class DriveFileItem:
     can_rename: bool = True
     flattened_root_name: str = ""
     text_snippet: str = ""
+    flatten_error: str = ""
 
 
 @dataclass
@@ -427,6 +454,7 @@ class PlannedFileAction:
     status: str = "DRY_RUN_PROPOSED"
     can_move: bool = True
     can_rename: bool = True
+    error_reason: str = ""
 
 
 def _parse_bool(value: str | None, default: bool = True) -> bool:
@@ -950,6 +978,99 @@ def scan_selected_drive_items(
     return scan
 
 
+def _format_drive_error(exc: Exception) -> str:
+    """Extract a concise human-readable error message from a Drive API or runtime exception."""
+    if isinstance(exc, HttpError):
+        content = getattr(exc, "content", b"")
+        text = content.decode("utf-8", errors="ignore") if isinstance(content, bytes) else str(content)
+        try:
+            payload = json.loads(text)
+            msg = payload.get("error", {}).get("message", "")
+            if msg:
+                status = getattr(exc.resp, "status", "")
+                return f"HTTP {status}: {msg}" if status else str(msg)
+        except ValueError:
+            pass
+    return str(exc) or exc.__class__.__name__
+
+
+def sanitize_drive_name(
+    name: str,
+    is_renamed: bool = False,
+    *,
+    is_folder: bool = False,
+    mime_type: str = "",
+) -> str:
+    """Normalize a Drive file or folder name using space-only separators and length safety."""
+    fallback = "General" if is_folder else "Untitled File"
+    raw = CONTROL_CHARS_RE.sub(" ", str(name or "")).strip()
+    if not raw:
+        return fallback
+
+    stem = raw
+    ext = ""
+    if not is_folder and not mime_type.startswith("application/vnd.google-apps."):
+        if raw.endswith("."):
+            working = raw.rstrip(" .")
+            if not working:
+                return fallback
+            stem = working
+        else:
+            working = raw
+            lower_working = working.lower()
+            matched_compound = False
+            for compound in COMPOUND_EXTENSIONS:
+                if lower_working.endswith(compound) and len(working) > len(compound):
+                    split_idx = len(working) - len(compound)
+                    stem = working[:split_idx]
+                    ext = working[split_idx:]
+                    matched_compound = True
+                    break
+            if not matched_compound:
+                ext_match = SINGLE_EXTENSION_RE.search(working)
+                if (
+                    ext_match
+                    and any(ch.isalpha() for ch in ext_match.group(1))
+                    and len(working) > len(ext_match.group(0))
+                ):
+                    ext = ext_match.group(0)
+                    stem = working[: -len(ext)]
+
+        while ext:
+            stripped_stem = stem.rstrip(" .")
+            if stripped_stem.lower().endswith(ext.lower()):
+                stem = stripped_stem[: len(stripped_stem) - len(ext)]
+            else:
+                break
+
+    stem = stem.lstrip(" .")
+    date_prefix = ""
+    if is_renamed and not is_folder:
+        date_match = LEADING_DATE_STAMP_RE.match(stem)
+        if date_match:
+            date_prefix = date_match.group(1)
+            stem = date_match.group(2)
+
+    stem = SEPARATOR_CHARS_RE.sub(" ", stem)
+    stem = MULTI_DOTS_RE.sub(" ", stem)
+    stem = BOUNDARY_DOTS_RE.sub(" ", stem)
+    stem = " ".join(stem.split()).strip(" .")
+    stem = " ".join(stem.split())
+
+    if date_prefix:
+        full_stem = f"{date_prefix} {stem}" if stem else f"{date_prefix} {fallback}"
+    else:
+        full_stem = stem if stem else fallback
+
+    max_stem = max(1, MAX_DRIVE_NAME_LENGTH - len(ext))
+    if len(full_stem) > max_stem:
+        full_stem = full_stem[:max_stem].rstrip(" .")
+        if not full_stem:
+            full_stem = fallback[:max_stem].rstrip(" .") or "File"
+
+    return f"{full_stem}{ext}"
+
+
 def split_name_and_extension(filename: str, mime_type: str = "") -> tuple[str, str]:
     """Split a filename into (stem, extension), preserving compound extensions."""
     if mime_type.startswith("application/vnd.google-apps."):
@@ -981,7 +1102,10 @@ def make_unique_filename(
     stem, ext = split_name_and_extension(filename, mime_type)
     counter = 1
     while True:
-        candidate = f"{stem} ({counter}){ext}"
+        suffix = f" ({counter})"
+        max_stem = max(1, MAX_DRIVE_NAME_LENGTH - len(ext) - len(suffix))
+        trimmed_stem = stem[:max_stem].rstrip(" .") or "File"
+        candidate = f"{trimmed_stem}{suffix}{ext}"
         if candidate.casefold() not in used_names_lower:
             used_names_lower.add(candidate.casefold())
             return candidate
@@ -1055,15 +1179,25 @@ def flatten_to_root(
                 if target_root_name != item.original_name and item.can_rename
                 else {}
             )
-            _update_file_parents_resilient(
-                service,
-                file_id=item.file_id,
-                add_parent=scan.root_id,
-                remove_parents=old_parents,
-                body=body,
-            )
-            item.parent_ids = [scan.root_id]
-            item.is_in_root = True
+            try:
+                _update_file_parents_resilient(
+                    service,
+                    file_id=item.file_id,
+                    add_parent=scan.root_id,
+                    remove_parents=old_parents,
+                    body=body,
+                )
+                item.parent_ids = [scan.root_id]
+                item.is_in_root = True
+            except Exception as exc:
+                item.flatten_error = _format_drive_error(exc)
+                logger.warning(
+                    "Failed to flatten '%s' (%s): %s",
+                    item.original_name,
+                    item.file_id,
+                    item.flatten_error,
+                )
+                continue
 
         moved_count += 1
 
@@ -1079,23 +1213,31 @@ def flatten_to_root(
         for folder in folders_bottom_up:
             if not folder.can_trash:
                 continue
-            check_req = service.files().list(
-                q=f"'{folder.folder_id}' in parents and trashed = false",
-                corpora="user",
-                includeItemsFromAllDrives=False,
-                supportsAllDrives=False,
-                pageSize=1,
-                fields="files(id)",
-            )
-            remaining = execute_with_backoff(check_req).get("files", [])
-            if not remaining:
-                trash_req = service.files().update(
-                    fileId=folder.folder_id,
-                    body={"trashed": True},
-                    fields="id, trashed",
+            try:
+                check_req = service.files().list(
+                    q=f"'{folder.folder_id}' in parents and trashed = false",
+                    corpora="user",
+                    includeItemsFromAllDrives=False,
+                    supportsAllDrives=False,
+                    pageSize=1,
+                    fields="files(id)",
                 )
-                execute_with_backoff(trash_req)
-                trashed_folder_count += 1
+                remaining = execute_with_backoff(check_req).get("files", [])
+                if not remaining:
+                    trash_req = service.files().update(
+                        fileId=folder.folder_id,
+                        body={"trashed": True},
+                        fields="id, trashed",
+                    )
+                    execute_with_backoff(trash_req)
+                    trashed_folder_count += 1
+            except Exception as exc:
+                logger.warning(
+                    "Could not trash folder '%s' (%s): %s",
+                    folder.name,
+                    folder.folder_id,
+                    _format_drive_error(exc),
+                )
 
     return moved_count, trashed_folder_count
 
@@ -1114,8 +1256,14 @@ def _is_readable_text_file(item: DriveFileItem) -> bool:
     return item.original_name.lower() in EXACT_CODE_FILENAMES
 
 
+def trim_snippet(raw_text: str, limit: int = SNIPPET_LIMIT) -> str:
+    """Collapse whitespace and trim a document snippet to at most `limit` characters."""
+    collapsed = " ".join(str(raw_text or "").split())
+    return collapsed[:limit].strip()
+
+
 def extract_content_snippet(service: Any, item: DriveFileItem) -> str:
-    """Extract up to 500 characters/bytes from Google Workspace docs or text/code files."""
+    """Extract up to 220 collapsed-whitespace chars from Workspace docs or text/code files."""
     try:
         if item.mime_type in EXPORTABLE_GOOGLE_MIMES:
             try:
@@ -1131,17 +1279,17 @@ def extract_content_snippet(service: Any, item: DriveFileItem) -> str:
                 else:
                     raise
             text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
-            return " ".join(text[:SNIPPET_LIMIT].split())
+            return trim_snippet(text[:1024], SNIPPET_LIMIT)
 
         if _is_readable_text_file(item):
             req = service.files().get_media(fileId=item.file_id)
-            req.headers["Range"] = f"bytes=0-{SNIPPET_LIMIT - 1}"
+            req.headers["Range"] = "bytes=0-1023"
             raw = execute_with_backoff(req)
             raw_bytes = (
                 raw if isinstance(raw, bytes) else str(raw).encode("utf-8", errors="replace")
             )
-            text = raw_bytes[:SNIPPET_LIMIT].decode("utf-8", errors="replace")
-            return " ".join(text.split())
+            text = raw_bytes[:1024].decode("utf-8", errors="replace")
+            return trim_snippet(text, SNIPPET_LIMIT)
     except HttpError as exc:
         logger.debug("Could not extract snippet for '%s': %s", item.original_name, exc)
     except Exception as exc:
@@ -1177,48 +1325,43 @@ def _build_llm_messages(
     batch_items: list[DriveFileItem],
     known_subfolders: list[tuple[str, str]],
 ) -> list[dict[str, str]]:
-    """Build system and user messages for a batch of up to 15 Drive files."""
+    """Build compact token-efficient system and user messages for a batch of Drive files."""
     system_prompt = (
-        "You are an expert personal file organizer. Classify each file into EXACTLY ONE "
-        "allowed top-level folder:\n"
-        + "\n".join(f"- {folder}" for folder in ALLOWED_TOP_FOLDERS)
-        + "\n\nRules:\n"
-        "1. NEVER use numbers, numeric prefixes, course codes, or underscores (_) in any "
-        "folder or subfolder name.\n"
-        "2. Use clean Title Case for `subfolder` (e.g., 'Graduation Photos', "
-        "'Project DANILO', 'Computer Science'). Leave `subfolder` as '' when unsure or unrelated.\n"
-        "3. Reuse existing (main_folder, subfolder) pairs when files belong to the same event, "
-        "course, or project.\n"
-        "4. For `clean_filename`, provide a short descriptive Title Case phrase (no underscores, "
-        "no date prefix, no extension) if it looks like a messy camera or scan file; otherwise "
-        "return the original filename.\n"
-        '5. Respond ONLY with valid JSON of the exact shape: {"items": [{"index": 0, '
-        '"main_folder": "...", "subfolder": "...", "clean_filename": "..."}]}.'
+        "Classify each file into ONE folder: "
+        + ", ".join(ALLOWED_TOP_FOLDERS)
+        + ". Rules: "
+        "s=Title Case topic subfolder using spaces only (no numbers, codes, _, -, /); '' if unsure; reuse sub pairs. "
+        "n=short space-only Title Case phrase (no date/ext) ONLY for messy camera/scan names, else ''. "
+        'Reply JSON only: {"items":[{"i":0,"f":"...","s":"...","n":""}]}.'
     )
 
-    summaries = [
-        {
-            "index": idx,
-            "filename": item.original_name,
-            "mime_type": item.mime_type,
-            "original_folder_hint": item.original_folder_hint,
-            "created_date": _format_created_date(item),
-            "size_bytes": item.size_bytes,
-            "text_snippet": item.text_snippet[:SNIPPET_LIMIT],
+    summaries: list[dict[str, Any]] = []
+    for idx, item in enumerate(batch_items):
+        entry: dict[str, Any] = {
+            "i": idx,
+            "n": item.original_name,
+            "m": item.mime_type.removeprefix("application/vnd.google-apps."),
+            "d": _format_created_date(item),
         }
-        for idx, item in enumerate(batch_items)
-    ]
+        if item.original_folder_hint:
+            entry["h"] = item.original_folder_hint
+        snippet = trim_snippet(item.text_snippet, SNIPPET_LIMIT)
+        if snippet:
+            entry["t"] = snippet
+        summaries.append(entry)
 
-    user_payload = {
-        "existing_event_or_topic_subfolders": [
-            {"main_folder": main_f, "subfolder": sub_f} for main_f, sub_f in known_subfolders[-50:]
-        ],
-        "files": summaries,
-    }
+    user_payload: dict[str, Any] = {"files": summaries}
+    if known_subfolders:
+        user_payload["sub"] = [
+            [main_f, sub_f] for main_f, sub_f in known_subfolders[-30:]
+        ]
 
     return [
         {"role": "system", "content": system_prompt},
-        {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
+        {
+            "role": "user",
+            "content": json.dumps(user_payload, ensure_ascii=False, separators=(",", ":")),
+        },
     ]
 
 
@@ -1411,13 +1554,16 @@ def _invoke_llm_batch(
             for entry in raw_entries:
                 if not isinstance(entry, dict):
                     continue
-                idx = entry.get("index")
+                idx = entry.get("i", entry.get("index"))
                 if isinstance(idx, int) and 0 <= idx < len(batch_items):
+                    raw_main = entry.get("f", entry.get("main_folder", "Needs Review"))
+                    raw_sub = entry.get("s", entry.get("subfolder", ""))
+                    raw_clean = entry.get("n", entry.get("clean_filename", ""))
                     mapped[idx] = RawClassification(
                         index=idx,
-                        main_folder=str(entry.get("main_folder", "Needs Review")).strip(),
-                        subfolder=str(entry.get("subfolder", "")).strip(),
-                        clean_filename=str(entry.get("clean_filename", "")).strip(),
+                        main_folder=str(raw_main or "Needs Review").strip(),
+                        subfolder=str(raw_sub or "").strip(),
+                        clean_filename=str(raw_clean or "").strip(),
                     )
             return mapped
         except (requests.RequestException, ValueError, json.JSONDecodeError) as exc:
@@ -1488,18 +1634,18 @@ def classify_files_in_batches(
 
 
 def format_clean_title_case(raw_text: str) -> str:
-    """Format a folder or description in Title Case with zero numbers, codes, or underscores."""
+    """Format a folder or description in space-only Title Case without numbers or codes."""
     if not raw_text:
         return ""
-    spaced = re.sub(r"[_/\\\-]+", " ", raw_text)
-    tokens = [re.sub(r"[^A-Za-z0-9]", "", tok) for tok in spaced.split()]
-    # Drop alphanumeric course/prefix codes and pure numeric tokens, then strip digits.
+    spaced = SEPARATOR_CHARS_RE.sub(" ", CONTROL_CHARS_RE.sub(" ", raw_text))
+    spaced = MULTI_DOTS_RE.sub(" ", spaced)
+    tokens = ["".join(ch for ch in tok if ch.isalnum()) for tok in spaced.split()]
     clean_tokens: list[str] = []
     for tok in tokens:
         if not tok:
             continue
         if any(ch.isdigit() for ch in tok):
-            # If the whole token is a code like CS101, 01, v2, 2025, remove it.
+            # Drop numeric/alphanumeric codes like CS101, 01, v2, 2025.
             continue
         clean_tokens.append(tok)
 
@@ -1519,7 +1665,7 @@ def format_clean_title_case(raw_text: str) -> str:
         else:
             formatted.append(tok.capitalize())
 
-    return " ".join(formatted)
+    return sanitize_drive_name(" ".join(formatted), is_folder=True)
 
 
 def should_preserve_exact_filename(
@@ -1566,9 +1712,24 @@ def is_messy_camera_or_scan_file(original_name: str, mime_type: str) -> bool:
 
 def _extract_date_prefix(original_name: str, created_dt: datetime) -> str:
     """Extract a valid YYYY-MM-DD date from the filename if present, else use created_dt."""
-    match = re.search(r"((?:19|20)\d{2})[-_]?(\d{2})[-_]?(\d{2})", original_name)
-    if match:
-        year, month, day = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    ymd_match = re.search(r"((?:19|20)\d{2})[-_/\s]?(\d{2})[-_/\s]?(\d{2})", original_name)
+    if ymd_match:
+        year, month, day = (
+            int(ymd_match.group(1)),
+            int(ymd_match.group(2)),
+            int(ymd_match.group(3)),
+        )
+        try:
+            return datetime(year, month, day, tzinfo=UTC).strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+    mdy_match = re.search(r"(?<!\d)(\d{2})[-_/](\d{2})[-_/]?((?:19|20)\d{2})(?!\d)", original_name)
+    if mdy_match:
+        month, day, year = (
+            int(mdy_match.group(1)),
+            int(mdy_match.group(2)),
+            int(mdy_match.group(3)),
+        )
         try:
             return datetime(year, month, day, tzinfo=UTC).strftime("%Y-%m-%d")
         except ValueError:
@@ -1605,7 +1766,11 @@ def _build_clean_dated_filename(
         else:
             description = "Scanned Document"
 
-    return f"{date_prefix} {description}{ext}"
+    return sanitize_drive_name(
+        f"{date_prefix} {description}{ext}",
+        is_renamed=True,
+        mime_type=item.mime_type,
+    )
 
 
 def finalize_organization_plan(
@@ -1621,43 +1786,64 @@ def finalize_organization_plan(
 
     staged: list[dict[str, Any]] = []
     for item, decision in zip(items, raw_decisions, strict=True):
-        created_dt = (
-            parse_drive_datetime(item.created_time)
-            or parse_drive_datetime(item.modified_time)
-            or reference_now
-        )
+        try:
+            created_dt = (
+                parse_drive_datetime(item.created_time)
+                or parse_drive_datetime(item.modified_time)
+                or reference_now
+            )
 
-        if created_dt < archive_cutoff:
-            main_folder = "Archive"
-            subfolder = f"{created_dt.year:04d}"
-        else:
-            canonical = CANONICAL_FOLDER_LOOKUP.get(decision.main_folder.strip().casefold())
-            main_folder = canonical if canonical else "Needs Review"
-            if main_folder == "Archive":
-                subfolder = f"{created_dt.year:04d}"
+            if created_dt < archive_cutoff:
+                main_folder = "Archive"
+                subfolder = sanitize_drive_name(f"{created_dt.year:04d}", is_folder=True)
             else:
-                subfolder = format_clean_title_case(decision.subfolder)
+                sanitized_main = (
+                    sanitize_drive_name(decision.main_folder, is_folder=True)
+                    if str(decision.main_folder or "").strip()
+                    else ""
+                )
+                canonical = CANONICAL_FOLDER_LOOKUP.get(sanitized_main.casefold())
+                main_folder = canonical if canonical else "Needs Review"
+                if main_folder == "Archive":
+                    subfolder = sanitize_drive_name(f"{created_dt.year:04d}", is_folder=True)
+                else:
+                    clean_sub = format_clean_title_case(decision.subfolder)
+                    subfolder = (
+                        sanitize_drive_name(clean_sub, is_folder=True) if clean_sub else ""
+                    )
 
-        staged.append(
-            {
-                "item": item,
-                "decision": decision,
-                "created_dt": created_dt,
-                "main_folder": main_folder,
-                "subfolder": subfolder,
-            }
-        )
+            staged.append(
+                {
+                    "item": item,
+                    "decision": decision,
+                    "created_dt": created_dt,
+                    "main_folder": main_folder,
+                    "subfolder": subfolder,
+                    "error_reason": "",
+                }
+            )
+        except Exception as exc:
+            staged.append(
+                {
+                    "item": item,
+                    "decision": decision,
+                    "created_dt": reference_now,
+                    "main_folder": "Needs Review",
+                    "subfolder": "",
+                    "error_reason": str(exc) or exc.__class__.__name__,
+                }
+            )
 
     # Keep event/topic subfolders only when 2 or more non-Archive files share them.
     subfolder_counts = Counter(
         (entry["main_folder"], entry["subfolder"].casefold())
         for entry in staged
-        if entry["main_folder"] != "Archive" and entry["subfolder"]
+        if entry["main_folder"] != "Archive" and entry["subfolder"] and not entry["error_reason"]
     )
 
     canonical_subfolder_label: dict[tuple[str, str], str] = {}
     for entry in staged:
-        if entry["main_folder"] != "Archive" and entry["subfolder"]:
+        if entry["main_folder"] != "Archive" and entry["subfolder"] and not entry["error_reason"]:
             key = (entry["main_folder"], entry["subfolder"].casefold())
             canonical_subfolder_label.setdefault(key, entry["subfolder"])
 
@@ -1670,59 +1856,115 @@ def finalize_organization_plan(
         created_dt: datetime = entry["created_dt"]
         main_folder: str = entry["main_folder"]
         subfolder: str = entry["subfolder"]
+        stage_error: str = entry["error_reason"]
 
-        if main_folder != "Archive" and subfolder:
-            key = (main_folder, subfolder.casefold())
-            if subfolder_counts[key] < 2:
-                subfolder = ""
+        if stage_error:
+            current_name = item.flattened_root_name or item.original_name
+            planned_actions.append(
+                PlannedFileAction(
+                    file_id=item.file_id,
+                    original_filename=item.original_name,
+                    original_folder_path=item.original_folder_hint or "(Root)",
+                    flattened_root_filename=current_name,
+                    proposed_main_folder="Needs Review",
+                    proposed_subfolder="",
+                    proposed_full_folder_path="Needs Review",
+                    proposed_filename=item.original_name or "Untitled File",
+                    renamed=False,
+                    mime_type=item.mime_type,
+                    created_date=created_dt.strftime("%Y-%m-%d"),
+                    size_bytes=item.size_bytes,
+                    status="NEEDS_REVIEW",
+                    can_move=item.can_move,
+                    can_rename=item.can_rename,
+                    error_reason=stage_error,
+                )
+            )
+            continue
+
+        try:
+            if main_folder != "Archive" and subfolder:
+                key = (main_folder, subfolder.casefold())
+                if subfolder_counts[key] < 2:
+                    subfolder = ""
+                else:
+                    subfolder = canonical_subfolder_label[key]
+
+            current_name = item.flattened_root_name or item.original_name
+            if not item.can_rename:
+                desired_name = current_name or item.original_name or "Untitled File"
+                final_name = desired_name
+                used_in_target = used_names_per_folder.setdefault((main_folder, subfolder), set())
+                used_in_target.add(final_name.casefold())
             else:
-                subfolder = canonical_subfolder_label[key]
+                if should_preserve_exact_filename(
+                    item.original_name,
+                    item.mime_type,
+                    item.original_folder_hint,
+                    main_folder,
+                ):
+                    desired_name = item.original_name
+                elif is_messy_camera_or_scan_file(item.original_name, item.mime_type):
+                    desired_name = _build_clean_dated_filename(
+                        item,
+                        decision.clean_filename,
+                        subfolder,
+                        created_dt,
+                    )
+                else:
+                    has_leading_date = bool(LEADING_DATE_STAMP_RE.match(item.original_name.strip()))
+                    desired_name = sanitize_drive_name(
+                        item.original_name,
+                        is_renamed=has_leading_date,
+                        mime_type=item.mime_type,
+                    )
 
-        current_name = item.flattened_root_name or item.original_name
-        if should_preserve_exact_filename(
-            item.original_name,
-            item.mime_type,
-            item.original_folder_hint,
-            main_folder,
-        ):
-            desired_name = item.original_name
-        elif is_messy_camera_or_scan_file(item.original_name, item.mime_type):
-            desired_name = _build_clean_dated_filename(
-                item,
-                decision.clean_filename,
-                subfolder,
-                created_dt,
+                folder_key = (main_folder, subfolder)
+                used_in_target = used_names_per_folder.setdefault(folder_key, set())
+                final_name = make_unique_filename(desired_name, item.mime_type, used_in_target)
+
+            full_folder_path = f"{main_folder} / {subfolder}" if subfolder else main_folder
+            planned_actions.append(
+                PlannedFileAction(
+                    file_id=item.file_id,
+                    original_filename=item.original_name,
+                    original_folder_path=item.original_folder_hint or "(Root)",
+                    flattened_root_filename=current_name,
+                    proposed_main_folder=main_folder,
+                    proposed_subfolder=subfolder,
+                    proposed_full_folder_path=full_folder_path,
+                    proposed_filename=final_name,
+                    renamed=(final_name != item.original_name),
+                    mime_type=item.mime_type,
+                    created_date=created_dt.strftime("%Y-%m-%d"),
+                    size_bytes=item.size_bytes,
+                    status="DRY_RUN_PROPOSED" if dry_run else "PENDING_MOVE",
+                    can_move=item.can_move,
+                    can_rename=item.can_rename,
+                )
             )
-        else:
-            desired_name = item.original_name
-
-        if not item.can_rename:
-            desired_name = current_name
-
-        folder_key = (main_folder, subfolder)
-        used_in_target = used_names_per_folder.setdefault(folder_key, set())
-        final_name = make_unique_filename(desired_name, item.mime_type, used_in_target)
-
-        full_folder_path = f"{main_folder} / {subfolder}" if subfolder else main_folder
-        planned_actions.append(
-            PlannedFileAction(
-                file_id=item.file_id,
-                original_filename=item.original_name,
-                original_folder_path=item.original_folder_hint or "(Root)",
-                flattened_root_filename=current_name,
-                proposed_main_folder=main_folder,
-                proposed_subfolder=subfolder,
-                proposed_full_folder_path=full_folder_path,
-                proposed_filename=final_name,
-                renamed=(final_name != item.original_name),
-                mime_type=item.mime_type,
-                created_date=created_dt.strftime("%Y-%m-%d"),
-                size_bytes=item.size_bytes,
-                status="DRY_RUN_PROPOSED" if dry_run else "PENDING_MOVE",
-                can_move=item.can_move,
-                can_rename=item.can_rename,
+        except Exception as exc:
+            current_name = item.flattened_root_name or item.original_name
+            planned_actions.append(
+                PlannedFileAction(
+                    file_id=item.file_id,
+                    original_filename=item.original_name,
+                    original_folder_path=item.original_folder_hint or "(Root)",
+                    flattened_root_filename=current_name,
+                    proposed_main_folder="Needs Review",
+                    proposed_subfolder="",
+                    proposed_full_folder_path="Needs Review",
+                    proposed_filename=item.original_name or "Untitled File",
+                    renamed=False,
+                    mime_type=item.mime_type,
+                    created_date=created_dt.strftime("%Y-%m-%d"),
+                    size_bytes=item.size_bytes,
+                    status="NEEDS_REVIEW",
+                    can_move=item.can_move,
+                    can_rename=item.can_rename,
+                    error_reason=str(exc) or exc.__class__.__name__,
+                )
             )
-        )
 
     return planned_actions
 
@@ -1819,33 +2061,47 @@ def apply_phase2_organization(
 
     applied_count = 0
     for plan in plans:
+        if plan.status == "FAILED":
+            continue
         if not plan.can_move:
             plan.status = "SKIPPED_NO_PERMISSION"
+            plan.error_reason = "Drive permission prevents moving this file."
             continue
 
-        top_id = _get_or_create_folder(
-            service, plan.proposed_main_folder, root_id, folder_cache
-        )
-        target_parent_id = (
-            _get_or_create_folder(service, plan.proposed_subfolder, top_id, folder_cache)
-            if plan.proposed_subfolder
-            else top_id
-        )
+        try:
+            top_id = _get_or_create_folder(
+                service, plan.proposed_main_folder, root_id, folder_cache
+            )
+            target_parent_id = (
+                _get_or_create_folder(service, plan.proposed_subfolder, top_id, folder_cache)
+                if plan.proposed_subfolder
+                else top_id
+            )
 
-        body = (
-            {"name": plan.proposed_filename}
-            if plan.proposed_filename != plan.flattened_root_filename and plan.can_rename
-            else {}
-        )
-        _update_file_parents_resilient(
-            service,
-            file_id=plan.file_id,
-            add_parent=target_parent_id,
-            remove_parents=root_id,
-            body=body,
-        )
-        plan.status = "MOVED"
-        applied_count += 1
+            body = (
+                {"name": plan.proposed_filename}
+                if plan.proposed_filename != plan.flattened_root_filename and plan.can_rename
+                else {}
+            )
+            _update_file_parents_resilient(
+                service,
+                file_id=plan.file_id,
+                add_parent=target_parent_id,
+                remove_parents=root_id,
+                body=body,
+            )
+            plan.status = "MOVED"
+            plan.error_reason = ""
+            applied_count += 1
+        except Exception as exc:
+            plan.status = "FAILED"
+            plan.error_reason = _format_drive_error(exc)
+            logger.warning(
+                "Failed to apply organization for '%s' (%s): %s",
+                plan.original_filename,
+                plan.file_id,
+                plan.error_reason,
+            )
 
     return applied_count
 

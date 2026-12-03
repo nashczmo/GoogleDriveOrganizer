@@ -580,7 +580,9 @@ def api_config(request: Request) -> dict[str, Any]:
         "picker_api_key_configured": bool(cfg.google_picker_api_key),
         "excluded_folders_default": ", ".join(cfg.excluded_folders),
         "allowed_top_folders": list(od.ALLOWED_TOP_FOLDERS),
-        "batch_size": od.BATCH_SIZE,
+        "batch_size": od.CLOUD_BATCH_SIZE,
+        "cloud_batch_size": od.CLOUD_BATCH_SIZE,
+        "ollama_batch_size": od.OLLAMA_BATCH_SIZE,
         "snippet_limit": od.SNIPPET_LIMIT,
     }
 
@@ -798,20 +800,48 @@ def api_drive_snippets(
 
     snippets: dict[str, str] = {}
     for entry in payload.items:
-        item = od.DriveFileItem(
-            file_id=entry.file_id,
-            original_name=entry.original_name,
-            mime_type=entry.mime_type,
-            parent_ids=[],
-            original_folder_hint="",
-            is_in_root=True,
-            created_time="",
-            modified_time="",
-            size_bytes=entry.size_bytes,
-        )
-        snippets[entry.file_id] = od.extract_content_snippet(service, item)
+        try:
+            item = od.DriveFileItem(
+                file_id=entry.file_id,
+                original_name=entry.original_name,
+                mime_type=entry.mime_type,
+                parent_ids=[],
+                original_folder_hint="",
+                is_in_root=True,
+                created_time="",
+                modified_time="",
+                size_bytes=entry.size_bytes,
+            )
+            snippets[entry.file_id] = od.extract_content_snippet(service, item)
+        except Exception as exc:
+            logger.warning("Snippet extraction failed for '%s': %s", entry.file_id, exc)
+            snippets[entry.file_id] = ""
 
     return {"snippets": snippets}
+
+
+def _plan_item_to_dict(plan: od.PlannedFileAction, item: od.DriveFileItem) -> dict[str, Any]:
+    """Serialize a PlannedFileAction row for the web preview table."""
+    return {
+        "file_id": plan.file_id,
+        "original_filename": plan.original_filename,
+        "original_folder_path": plan.original_folder_path,
+        "flattened_root_filename": plan.flattened_root_filename,
+        "proposed_main_folder": plan.proposed_main_folder,
+        "proposed_subfolder": plan.proposed_subfolder,
+        "proposed_full_folder_path": plan.proposed_full_folder_path,
+        "proposed_filename": plan.proposed_filename,
+        "renamed": plan.renamed,
+        "mime_type": plan.mime_type,
+        "created_date": plan.created_date,
+        "size_bytes": plan.size_bytes,
+        "status": plan.status,
+        "can_move": plan.can_move,
+        "can_rename": plan.can_rename,
+        "error_reason": plan.error_reason,
+        "parent_ids": item.parent_ids,
+        "is_in_root": item.is_in_root,
+    }
 
 
 @app.post("/api/drive/plan")
@@ -824,104 +854,157 @@ def api_drive_plan(
     cfg = load_web_config()
     _get_authenticated_credentials(request, response, cfg)
 
-    items = [
-        od.DriveFileItem(
-            file_id=f.file_id,
-            original_name=f.original_name,
-            mime_type=f.mime_type,
-            parent_ids=f.parent_ids,
-            original_folder_hint=f.original_folder_hint,
-            is_in_root=f.is_in_root,
-            created_time=f.created_time,
-            modified_time=f.modified_time,
-            size_bytes=f.size_bytes,
-            can_move=f.can_move,
-            can_rename=f.can_rename,
-            flattened_root_name=f.flattened_root_name or f.original_name,
-        )
-        for f in payload.files
-    ]
     decision_by_idx = {d.index: d for d in payload.decisions}
-    raw_decisions: list[od.RawClassification] = []
-    for idx, item in enumerate(items):
-        decision = decision_by_idx.get(idx)
-        if decision is None:
-            raw_decisions.append(
-                od.RawClassification(
+    valid_items: list[od.DriveFileItem] = []
+    valid_decisions: list[od.RawClassification] = []
+    valid_positions: list[int] = []
+    result_items: list[dict[str, Any] | None] = [None] * len(payload.files)
+
+    for idx, f in enumerate(payload.files):
+        try:
+            item = od.DriveFileItem(
+                file_id=f.file_id,
+                original_name=f.original_name,
+                mime_type=f.mime_type,
+                parent_ids=f.parent_ids,
+                original_folder_hint=f.original_folder_hint,
+                is_in_root=f.is_in_root,
+                created_time=f.created_time,
+                modified_time=f.modified_time,
+                size_bytes=f.size_bytes,
+                can_move=f.can_move,
+                can_rename=f.can_rename,
+                flattened_root_name=f.flattened_root_name or f.original_name,
+            )
+            decision = decision_by_idx.get(idx)
+            if decision is None:
+                raw_decision = od.RawClassification(
                     index=idx,
                     main_folder="Needs Review",
                     subfolder="",
                     clean_filename=item.original_name,
                 )
-            )
-        else:
-            raw_decisions.append(
-                od.RawClassification(
+            else:
+                raw_decision = od.RawClassification(
                     index=idx,
                     main_folder=decision.main_folder,
                     subfolder=decision.subfolder,
                     clean_filename=decision.clean_filename,
                 )
-            )
-
-    plans = od.finalize_organization_plan(items, raw_decisions, dry_run=True)
-
-    result_items: list[dict[str, Any]] = []
-    renamed_count = 0
-    for item, plan in zip(items, plans, strict=True):
-        if plan.renamed:
-            renamed_count += 1
-        result_items.append(
-            {
-                "file_id": plan.file_id,
-                "original_filename": plan.original_filename,
-                "original_folder_path": plan.original_folder_path,
-                "flattened_root_filename": plan.flattened_root_filename,
-                "proposed_main_folder": plan.proposed_main_folder,
-                "proposed_subfolder": plan.proposed_subfolder,
-                "proposed_full_folder_path": plan.proposed_full_folder_path,
-                "proposed_filename": plan.proposed_filename,
-                "renamed": plan.renamed,
-                "mime_type": plan.mime_type,
-                "created_date": plan.created_date,
-                "size_bytes": plan.size_bytes,
-                "status": plan.status,
-                "can_move": plan.can_move,
-                "can_rename": plan.can_rename,
-                "parent_ids": item.parent_ids,
-                "is_in_root": item.is_in_root,
+            valid_items.append(item)
+            valid_decisions.append(raw_decision)
+            valid_positions.append(idx)
+        except Exception as exc:
+            err_msg = od._format_drive_error(exc)
+            result_items[idx] = {
+                "file_id": f.file_id,
+                "original_filename": f.original_name,
+                "original_folder_path": f.original_folder_hint or "(Root)",
+                "flattened_root_filename": f.flattened_root_name or f.original_name,
+                "proposed_main_folder": "Needs Review",
+                "proposed_subfolder": "",
+                "proposed_full_folder_path": "Needs Review",
+                "proposed_filename": f.original_name or "Untitled File",
+                "renamed": False,
+                "mime_type": f.mime_type,
+                "created_date": "",
+                "size_bytes": f.size_bytes,
+                "status": "NEEDS_REVIEW",
+                "can_move": f.can_move,
+                "can_rename": f.can_rename,
+                "error_reason": err_msg,
+                "parent_ids": list(f.parent_ids),
+                "is_in_root": f.is_in_root,
             }
-        )
+
+    if valid_items:
+        plans = od.finalize_organization_plan(valid_items, valid_decisions, dry_run=True)
+        for pos, item, plan in zip(valid_positions, valid_items, plans, strict=True):
+            try:
+                result_items[pos] = _plan_item_to_dict(plan, item)
+            except Exception as exc:
+                err_msg = od._format_drive_error(exc)
+                result_items[pos] = {
+                    "file_id": item.file_id,
+                    "original_filename": item.original_name,
+                    "original_folder_path": item.original_folder_hint or "(Root)",
+                    "flattened_root_filename": item.flattened_root_name or item.original_name,
+                    "proposed_main_folder": "Needs Review",
+                    "proposed_subfolder": "",
+                    "proposed_full_folder_path": "Needs Review",
+                    "proposed_filename": item.original_name or "Untitled File",
+                    "renamed": False,
+                    "mime_type": item.mime_type,
+                    "created_date": "",
+                    "size_bytes": item.size_bytes,
+                    "status": "NEEDS_REVIEW",
+                    "can_move": item.can_move,
+                    "can_rename": item.can_rename,
+                    "error_reason": err_msg,
+                    "parent_ids": list(item.parent_ids),
+                    "is_in_root": item.is_in_root,
+                }
+
+    finalized_rows = [row for row in result_items if row is not None]
+    renamed_count = sum(1 for row in finalized_rows if row.get("renamed"))
 
     return {
-        "total": len(result_items),
+        "total": len(finalized_rows),
         "renamed_count": renamed_count,
-        "items": result_items,
+        "items": finalized_rows,
     }
 
 
 def _validate_selected_plan(item: SelectedPlanPayload) -> tuple[str, str, str]:
     """Validate and normalize user-selected destination folder and filename."""
-    main_folder = item.proposed_main_folder.strip()
-    if main_folder not in od.ALLOWED_TOP_FOLDERS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid destination folder '{main_folder}'.",
-        )
+    raw_main = item.proposed_main_folder.strip()
+    sanitized_main = od.sanitize_drive_name(raw_main, is_folder=True) if raw_main else ""
+    main_folder = od.CANONICAL_FOLDER_LOOKUP.get(sanitized_main.casefold())
+    if not main_folder:
+        raise ValueError(f"Invalid destination folder '{item.proposed_main_folder}'.")
 
-    subfolder = item.proposed_subfolder.strip()
+    raw_sub = item.proposed_subfolder.strip()
     if main_folder == "Archive":
-        if subfolder and not YEAR_SUBFOLDER_RE.match(subfolder):
-            subfolder = od.format_clean_title_case(subfolder)
+        if YEAR_SUBFOLDER_RE.match(raw_sub):
+            subfolder = od.sanitize_drive_name(raw_sub, is_folder=True)
+        elif raw_sub:
+            clean_sub = od.format_clean_title_case(raw_sub)
+            subfolder = od.sanitize_drive_name(clean_sub, is_folder=True) if clean_sub else ""
+        else:
+            subfolder = ""
     else:
-        subfolder = od.format_clean_title_case(subfolder)
+        if raw_sub:
+            clean_sub = od.format_clean_title_case(raw_sub)
+            subfolder = od.sanitize_drive_name(clean_sub, is_folder=True) if clean_sub else ""
+        else:
+            subfolder = ""
 
-    filename = item.proposed_filename.strip()
-    if not filename or "/" in filename or "\\" in filename:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid proposed filename for file '{item.original_filename}'.",
-        )
+    # Untouched files (keep original name or read-only rename) must never fail on Drive-existing chars.
+    if not item.can_rename or item.proposed_filename == item.original_filename:
+        filename = item.original_filename or "Untitled File"
+    else:
+        folder_hint = "" if item.original_folder_path == "(Root)" else item.original_folder_path
+        if (
+            od.should_preserve_exact_filename(
+                item.original_filename,
+                item.mime_type,
+                folder_hint,
+                main_folder,
+            )
+            and "/" not in item.proposed_filename
+            and "\\" not in item.proposed_filename
+            and item.proposed_filename.strip()
+        ):
+            filename = item.proposed_filename.strip()[: od.MAX_DRIVE_NAME_LENGTH]
+        else:
+            has_leading_date = bool(
+                od.LEADING_DATE_STAMP_RE.match(item.proposed_filename.strip())
+            )
+            filename = od.sanitize_drive_name(
+                item.proposed_filename,
+                is_renamed=has_leading_date,
+                mime_type=item.mime_type,
+            )
 
     return main_folder, subfolder, filename
 
@@ -949,13 +1032,15 @@ def api_drive_apply(
 
     service = _build_drive_service(creds)
 
-    drive_items: list[od.DriveFileItem] = []
-    plans: list[od.PlannedFileAction] = []
+    valid_drive_items: list[od.DriveFileItem] = []
+    valid_plans: list[od.PlannedFileAction] = []
+    all_plans: list[od.PlannedFileAction] = []
+
     for entry in payload.selected_items:
-        main_folder, subfolder, filename = _validate_selected_plan(entry)
-        full_path = f"{main_folder} / {subfolder}" if subfolder else main_folder
-        drive_items.append(
-            od.DriveFileItem(
+        try:
+            main_folder, subfolder, filename = _validate_selected_plan(entry)
+            full_path = f"{main_folder} / {subfolder}" if subfolder else main_folder
+            drive_item = od.DriveFileItem(
                 file_id=entry.file_id,
                 original_name=entry.original_filename,
                 mime_type=entry.mime_type,
@@ -971,9 +1056,7 @@ def api_drive_apply(
                 can_rename=entry.can_rename,
                 flattened_root_name=entry.flattened_root_filename or entry.original_filename,
             )
-        )
-        plans.append(
-            od.PlannedFileAction(
+            plan = od.PlannedFileAction(
                 file_id=entry.file_id,
                 original_filename=entry.original_filename,
                 original_folder_path=entry.original_folder_path,
@@ -990,38 +1073,75 @@ def api_drive_apply(
                 can_move=entry.can_move,
                 can_rename=entry.can_rename,
             )
+            valid_drive_items.append(drive_item)
+            valid_plans.append(plan)
+            all_plans.append(plan)
+        except Exception as exc:
+            err_msg = od._format_drive_error(exc)
+            all_plans.append(
+                od.PlannedFileAction(
+                    file_id=entry.file_id,
+                    original_filename=entry.original_filename,
+                    original_folder_path=entry.original_folder_path,
+                    flattened_root_filename=entry.flattened_root_filename or entry.original_filename,
+                    proposed_main_folder=entry.proposed_main_folder or "Needs Review",
+                    proposed_subfolder=entry.proposed_subfolder,
+                    proposed_full_folder_path=entry.proposed_main_folder or "Needs Review",
+                    proposed_filename=entry.proposed_filename or entry.original_filename,
+                    renamed=False,
+                    mime_type=entry.mime_type,
+                    created_date=entry.created_date,
+                    size_bytes=entry.size_bytes,
+                    status="FAILED",
+                    can_move=entry.can_move,
+                    can_rename=entry.can_rename,
+                    error_reason=err_msg,
+                )
+            )
+
+    applied_count = 0
+    flattened_count = 0
+    trashed_count = 0
+
+    if valid_plans:
+        scan = od.ScanResult(
+            root_id=payload.root_id or "root",
+            root_existing_names={name.casefold() for name in payload.root_existing_names},
+            folders=[
+                od.DriveFolderNode(
+                    folder_id=folder.folder_id,
+                    name=folder.name,
+                    parent_ids=list(folder.parent_ids),
+                    folder_path=folder.folder_path,
+                    depth=folder.depth,
+                    can_trash=folder.can_trash,
+                )
+                for folder in payload.folders
+            ],
+            files=valid_drive_items,
         )
 
-    scan = od.ScanResult(
-        root_id=payload.root_id or "root",
-        root_existing_names={name.casefold() for name in payload.root_existing_names},
-        folders=[
-            od.DriveFolderNode(
-                folder_id=folder.folder_id,
-                name=folder.name,
-                parent_ids=list(folder.parent_ids),
-                folder_path=folder.folder_path,
-                depth=folder.depth,
-                can_trash=folder.can_trash,
-            )
-            for folder in payload.folders
-        ],
-        files=drive_items,
-    )
+        flattened_count, trashed_count = od.flatten_to_root(
+            service,
+            scan,
+            dry_run=False,
+            scope_mode=cfg.scope_mode,
+        )
+        for drive_item, plan in zip(valid_drive_items, valid_plans, strict=True):
+            plan.flattened_root_filename = drive_item.flattened_root_name or plan.original_filename
+            if drive_item.flatten_error:
+                plan.status = "FAILED"
+                plan.error_reason = drive_item.flatten_error
 
-    flattened_count, trashed_count = od.flatten_to_root(
-        service,
-        scan,
-        dry_run=False,
-        scope_mode=cfg.scope_mode,
-    )
-    for drive_item, plan in zip(drive_items, plans, strict=True):
-        plan.flattened_root_filename = drive_item.flattened_root_name or plan.original_filename
+        phase2_plans = [p for p in valid_plans if p.status != "FAILED"]
+        if phase2_plans:
+            applied_count = od.apply_phase2_organization(service, scan.root_id, phase2_plans)
 
-    applied_count = od.apply_phase2_organization(service, scan.root_id, plans)
+    failed_count = sum(1 for plan in all_plans if plan.status == "FAILED")
 
     return {
         "applied_count": applied_count,
+        "failed_count": failed_count,
         "flattened_count": flattened_count,
         "trashed_folder_count": trashed_count,
         "items": [
@@ -1030,8 +1150,9 @@ def api_drive_apply(
                 "proposed_filename": plan.proposed_filename,
                 "proposed_full_folder_path": plan.proposed_full_folder_path,
                 "status": plan.status,
+                "error_reason": plan.error_reason,
             }
-            for plan in plans
+            for plan in all_plans
         ],
     }
 
